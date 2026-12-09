@@ -3,9 +3,7 @@
     "source": "svgl",
     "url": "https://svgl.app/library/apple.svg",
     "file": "apple.svg",
-    "bytes": 678,
-    "dark_file": "apple_dark.svg",
-    "dark_url": "https://svgl.app/library/apple_dark.svg"
+    "bytes": 678
   },
   "raspberrypi": {
     "source": "devicon",

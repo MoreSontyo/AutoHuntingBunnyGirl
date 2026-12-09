@@ -219,9 +219,6 @@ class Confirmer:
         self.hist.append(found)
         return sum(self.hist) >= self.need
 
-    def reset(self):
-        self.hist.clear()
-
 
 def draw_detections(frame, dets, region=None, color=(0, 0, 255)):
     out = frame.copy()

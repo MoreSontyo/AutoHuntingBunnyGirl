@@ -8,3 +8,5 @@ pc/.env
 pc/config.json
 # 公開リポジトリにするなら、ゲーム画面の切り出し画像も除外がおすすめ
 pc/templates/
+# 構成図の HTML は build.py で src から作り直せるので入れない
+docs/diagram/hardware.html
