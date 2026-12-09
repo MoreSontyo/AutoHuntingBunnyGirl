@@ -106,11 +106,12 @@
     "kaze": {
       "region": [760, 174, 330, 150],
       "scale": 1.0,
-      "templates": [ { "path": "templates/bunny/kaze_*.png", "threshold": 0.7 } ],
+      "templates": [ { "path": "templates/bunny/kaze_*.png", "threshold": 0.7 },
+                     { "_説明": "木の幹の前に立つバニー。幹の部分は透明（マスク）にしてバニーだけで照合する。幹だけだと 0.64 程度", "path": "templates/bunny/kazetree_*.png", "threshold": 0.85 } ],
       "duration": 1.5, "confirm_frames": 2, "confirm_window": 4, "near_miss_margin": 0.15,
       "approach": {
         "_説明": "階段の左下の角に引っかかるので、まずバニーの左下（via）へ寄り道してから向かう",
-        "premove": [{"_name": "左", "dir": [-1, 0], "time": 0.7}],
+        "premove": [{"_name": "左", "dir": [-1, 0], "time": 0.6, "step": 0.2}],
         "via": [-100, 50], "via_radius": 50, "via_pulses": 12, "via_until_dx": 40, "max_pulses": 50,
         "track_margin": 160, "pulse": 0.5, "pause": 0.2,
         "run": true

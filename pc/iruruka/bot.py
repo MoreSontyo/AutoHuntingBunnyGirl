@@ -469,29 +469,54 @@ class Bot:
         stuck, prev, moves, last_goal, detours = 0, None, [], "bunny", 0
         lost = 0
         # premove: バニーを追い始める前に、決まった向き・時間だけ歩いて障害物（風の塔の階段）の横へ出る。
-        # 歩くとカメラが回ってバニーの見える位置が変わるので、終わったら画面全体から探し直す
-        for i, pm in enumerate(ac.get("premove", [])):
-            log.info("先に%sへ %g 秒歩いて障害物を避ける（%d/%d）", pm.get("_name", "決めた向き"),
-                     pm["time"], i + 1, len(ac["premove"]))
-            self._stick(pm["dir"][0], pm["dir"][1], pm["time"])
-            time.sleep(pm.get("settle", 0.25))
-            moves.append(f"p{pm['time']:g}s")  # p=先に歩いた秒数
-        if ac.get("premove"):
+        # 横へ歩くとカメラが後ろへ回り込み、バニーが画面の右へ流れて消えてしまうので、
+        # 小刻みに歩いては探し直し、右端へ寄ったり見えなくなったりしたらカメラを右へ回して画面に戻す
+        wide = ac.get("redetect_region", [700, 64, 520, 430])
+        camx, camy = self.ui["camera_button"]
+
+        def find_bunny():
+            nonlocal f
             f = self.frame()
-            wide = ac.get("redetect_region", [700, 64, 520, 430])
             dets, best = det.detect(f, region=wide)
             dets = [d for d in dets if not (abs(d.x - px) < 40 and -60 < d.y - py < 70)]
             if dets:
                 d0 = max(dets, key=lambda d: d.score)
                 tracker.init(f, d0)
-                log.info("避けたあとのバニー → (%.0f,%.0f) score=%.2f", d0.x, d0.y, d0.score)
-            else:
-                hit, best2 = tracker.search(f, wide, ac.get("retrack_min", 0.55))
-                if hit and looks_like_bunny(hit[0], hit[1]):
-                    log.info("避けたあとのバニー（見た目で探した）→ (%.0f,%.0f) score=%.2f", *hit)
-                else:
-                    tracker.revert()
-                    log.info("避けたあとバニーが見つからない（best=%.2f）→ 止まって探す", max(best, best2))
+                return d0.x, d0.y, d0.score
+            hit, _ = tracker.search(f, wide, ac.get("retrack_min", 0.55))
+            if hit and looks_like_bunny(hit[0], hit[1]):
+                return hit
+            tracker.revert()
+            return None
+
+        for i, pm in enumerate(ac.get("premove", [])):
+            total, step = pm["time"], pm.get("step", 0.2)
+            log.info("先に%sへ %g 秒歩いて障害物を避ける（%d/%d）", pm.get("_name", "決めた向き"),
+                     total, i + 1, len(ac["premove"]))
+            done, pos = 0.0, None
+            while done < total - 1e-6:
+                t = min(step, total - done)
+                self._stick(pm["dir"][0], pm["dir"][1], t)
+                done += t
+                time.sleep(pm.get("settle", 0.2))
+                pos = find_bunny()
+                turns = 0
+                while turns < ac.get("look_turns", 6) and (pos is None or pos[0] > ac.get("recenter_x", 1080)):
+                    # カメラ操作は反転: 右を向くには左（dx < 0）へドラッグ
+                    self._drag_camera(camx, camy, -ac.get("look_dx", 60), ac.get("look_hold", 0.05))
+                    time.sleep(ac.get("look_pause", 0.35))
+                    turns += 1
+                    pos = find_bunny()
+                if turns:
+                    log.info("カメラを右へ %d 回まわしてバニーを画面に戻した → %s", turns,
+                             f"({pos[0]:.0f},{pos[1]:.0f})" if pos else "見つからない")
+                if pos is None:
+                    break
+            moves.append(f"p{done:g}s")  # p=先に歩いた秒数
+            if pos is None:
+                log.info("避けたあとバニーが見つからない → 止まって探す")
+                break
+            log.info("避けたあとのバニー → (%.0f,%.0f) score=%.2f", *pos)
         # 止まっているときの画面の揺れ（溶岩や木の揺れ）を先に測り、それより十分大きく動いたら「歩けた」とみなす
         f2 = self.frame(); time.sleep(ac.get("pulse", 0.35) + ac.get("pause", 0.3))
         idle = self._motion(f2, self.frame(), ac)
