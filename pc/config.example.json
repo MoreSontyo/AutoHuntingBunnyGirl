@@ -97,11 +97,7 @@
       "region": [720, 154, 460, 230],
       "scale": 0.5,
       "templates": [ { "path": "templates/bunny/shisha_*.png", "threshold": 0.7 } ],
-      "duration": 1.5, "confirm_frames": 2, "confirm_window": 4, "near_miss_margin": 0.15,
-      "approach": {
-        "_説明": "立っている紫の石の床の縁がバニーとの間にあり、まっすぐ行くと引っかかるので、先に少し左の草地へ降りてから向かう",
-        "premove": [{"_name": "左", "dir": [-1, 0], "time": 0.35}]
-      }
+      "duration": 1.5, "confirm_frames": 2, "confirm_window": 4, "near_miss_margin": 0.15
     },
     "kaze": {
       "region": [760, 174, 330, 150],
