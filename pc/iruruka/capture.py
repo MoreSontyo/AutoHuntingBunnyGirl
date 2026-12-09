@@ -1,4 +1,5 @@
 """キャプチャボードから最新フレームを取り続ける。"""
+import atexit
 import os
 import threading
 import time
@@ -20,12 +21,13 @@ class Capture:
             self.seq = 1
             return
         self.cap = cv2.VideoCapture(dev, BACKENDS.get(cfg.get("backend", "dshow"), cv2.CAP_ANY))
-        if cfg.get("fourcc"):
-            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*cfg["fourcc"]))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, cfg.get("width", 1920))
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cfg.get("height", 1080))
         if cfg.get("fps"):
             self.cap.set(cv2.CAP_PROP_FPS, cfg["fps"])
+        # FOURCC は解像度・fps の後に設定する（先に設定すると DSHOW で YUY2 に戻り 1080p が 5fps になる）
+        if cfg.get("fourcc"):
+            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*cfg["fourcc"]))
         if not self.cap.isOpened():
             raise RuntimeError(f"キャプチャデバイス {dev} を開けません")
         self.frame = None
@@ -34,6 +36,8 @@ class Capture:
         self.running = True
         self.t = threading.Thread(target=self._loop, daemon=True)
         self.t.start()
+        # 閉じずに終了（Ctrl+C など）すると MiraBox のドライバ解放待ちでプロセスが終われなくなるので、必ず閉じる
+        atexit.register(self.close)
         self.read(timeout=5.0)
         h, w = self.frame.shape[:2]
         print(f"[capture] {w}x{h}")
@@ -69,7 +73,7 @@ class Capture:
             return self.seq, self.frame.copy()
 
     def close(self):
-        if self.static is None:
+        if self.static is None and self.running:
             self.running = False
             self.t.join(timeout=1)
             self.cap.release()

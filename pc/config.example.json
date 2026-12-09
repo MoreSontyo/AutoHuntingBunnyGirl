@@ -14,6 +14,7 @@
     "host": "raspberrypi.local",
     "port": 5555,
     "mode": "abs",
+    "click_via": "rel",
     "screen_rect": [240, 0, 1440, 1080],
     "rel_gain": [1.0, 1.0],
     "home_counts": 4000,

@@ -11,7 +11,7 @@ def load_config(path):
 
 
 def save_config(cfg):
-    out = {k: v for k, v in cfg.items() if not k.startswith("_")}
+    out = {k: v for k, v in cfg.items() if k not in ("_path", "_base")}
     with open(cfg["_path"], "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
 

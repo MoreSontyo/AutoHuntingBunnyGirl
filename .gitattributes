@@ -1,0 +1,8 @@
+* text=auto
+# Pi に持っていくファイルは CRLF だと動かないので常に LF
+*.sh       text eol=lf
+*.service  text eol=lf
+pi/**      text eol=lf
+*.py       text eol=lf
+*.png      binary
+*.jpg      binary

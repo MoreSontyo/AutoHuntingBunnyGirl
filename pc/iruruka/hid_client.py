@@ -1,6 +1,6 @@
 """Pi の hid_server.py に命令を送り、キャプチャ座標でタップ・ドラッグする。
 
-mode = "abs" : 絶対座標ポインタ（iPadOSが受け付ければ最も正確）
+mode = "abs" : 絶対座標ポインタで移動（最も正確）。クリックは click_via（既定 "rel"）のデバイスで送る
 mode = "rel" : 相対マウス。毎回左上の角に押し当ててから、校正済みの倍率で目標まで動かす。
 """
 import json
@@ -19,6 +19,9 @@ class HidClient:
         self.step = cfg.get("rel_step", 6)
         self.interval = cfg.get("rel_interval", 0.006)
         self.tap_hold = cfg.get("tap_hold", 0.07)
+        # ボタンを送るデバイス。iPadOS は絶対座標側のボタン解放を受け付けないので、
+        # 既定は mode に関係なく相対マウス側（移動は abs、クリックは rel）。
+        self.click_via = cfg.get("click_via", "rel")
         self.pos = None  # rel モードでの推定ポインタ位置（キャプチャ座標）
         self.sock = None
         self.buf = b""
@@ -86,7 +89,7 @@ class HidClient:
             self.pos = (self.pos[0] + dx * self.gain[0], self.pos[1] + dy * self.gain[1])
 
     def _buttons(self, b):
-        self._send({"cmd": "buttons", "buttons": b, "via": self.mode})
+        self._send({"cmd": "buttons", "buttons": b, "via": self.click_via})
 
     def tap(self, x, y, hold=None):
         if self.mode == "rel":

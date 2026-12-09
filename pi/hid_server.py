@@ -45,10 +45,17 @@ class HidDev:
 
 
 class Pointer:
+    """ボタン状態はデバイスごとに持つ。
+
+    iPadOS は絶対座標ポインタのボタン「解放」を受け付けない（押しっぱなし扱いになる）ため、
+    クリックは相対マウス側で行い（via="rel"）、絶対座標側のレポートにはボタンを載せない。
+    """
+
     def __init__(self, rel_path, abs_path):
         self.rel = HidDev(rel_path) if rel_path else None
         self.abs = HidDev(abs_path) if abs_path else None
-        self.buttons = 0
+        self.rel_buttons = 0
+        self.abs_buttons = 0
         self.ax = 0
         self.ay = 0
 
@@ -56,12 +63,12 @@ class Pointer:
     def _rel_report(self, dx, dy, wheel=0):
         if not self.rel:
             raise RuntimeError("相対マウスが無効です")
-        self.rel.write(struct.pack("<Bbbb", self.buttons & 7, dx, dy, wheel))
+        self.rel.write(struct.pack("<Bbbb", self.rel_buttons & 7, dx, dy, wheel))
 
     def _abs_report(self):
         if not self.abs:
             raise RuntimeError("絶対座標ポインタが無効です")
-        self.abs.write(struct.pack("<BHH", self.buttons & 7, self.ax, self.ay))
+        self.abs.write(struct.pack("<BHH", self.abs_buttons & 7, self.ax, self.ay))
 
     # --- 操作 ---
     def rel_move(self, dx, dy, step=127, interval=0.0):
@@ -84,14 +91,16 @@ class Pointer:
         self._abs_report()
 
     def set_buttons(self, buttons, via="rel"):
-        self.buttons = int(buttons) & 7
         if via == "abs":
+            self.abs_buttons = int(buttons) & 7
             self._abs_report()
         else:
+            self.rel_buttons = int(buttons) & 7
             self._rel_report(0, 0)
 
     def release(self):
-        self.buttons = 0
+        self.rel_buttons = 0
+        self.abs_buttons = 0
         for fn in (self._rel_report_safe, self._abs_report_safe):
             fn()
 
