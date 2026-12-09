@@ -468,6 +468,30 @@ class Bot:
         via_left = ac.get("via_pulses", 8) if via else 0
         stuck, prev, moves, last_goal, detours = 0, None, [], "bunny", 0
         lost = 0
+        # premove: バニーを追い始める前に、決まった向き・時間だけ歩いて障害物（風の塔の階段）の横へ出る。
+        # 歩くとカメラが回ってバニーの見える位置が変わるので、終わったら画面全体から探し直す
+        for i, pm in enumerate(ac.get("premove", [])):
+            log.info("先に%sへ %g 秒歩いて障害物を避ける（%d/%d）", pm.get("_name", "決めた向き"),
+                     pm["time"], i + 1, len(ac["premove"]))
+            self._stick(pm["dir"][0], pm["dir"][1], pm["time"])
+            time.sleep(pm.get("settle", 0.25))
+            moves.append(f"p{pm['time']:g}s")  # p=先に歩いた秒数
+        if ac.get("premove"):
+            f = self.frame()
+            wide = ac.get("redetect_region", [700, 64, 520, 430])
+            dets, best = det.detect(f, region=wide)
+            dets = [d for d in dets if not (abs(d.x - px) < 40 and -60 < d.y - py < 70)]
+            if dets:
+                d0 = max(dets, key=lambda d: d.score)
+                tracker.init(f, d0)
+                log.info("避けたあとのバニー → (%.0f,%.0f) score=%.2f", d0.x, d0.y, d0.score)
+            else:
+                hit, best2 = tracker.search(f, wide, ac.get("retrack_min", 0.55))
+                if hit and looks_like_bunny(hit[0], hit[1]):
+                    log.info("避けたあとのバニー（見た目で探した）→ (%.0f,%.0f) score=%.2f", *hit)
+                else:
+                    tracker.revert()
+                    log.info("避けたあとバニーが見つからない（best=%.2f）→ 止まって探す", max(best, best2))
         # 止まっているときの画面の揺れ（溶岩や木の揺れ）を先に測り、それより十分大きく動いたら「歩けた」とみなす
         f2 = self.frame(); time.sleep(ac.get("pulse", 0.35) + ac.get("pause", 0.3))
         idle = self._motion(f2, self.frame(), ac)

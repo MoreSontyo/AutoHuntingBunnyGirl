@@ -97,7 +97,11 @@
       "region": [720, 154, 460, 230],
       "scale": 0.5,
       "templates": [ { "path": "templates/bunny/shisha_*.png", "threshold": 0.7 } ],
-      "duration": 1.5, "confirm_frames": 2, "confirm_window": 4, "near_miss_margin": 0.15
+      "duration": 1.5, "confirm_frames": 2, "confirm_window": 4, "near_miss_margin": 0.15,
+      "approach": {
+        "_説明": "立っている紫の石の床の縁がバニーとの間にあり、まっすぐ行くと引っかかるので、先に少し左の草地へ降りてから向かう",
+        "premove": [{"_name": "左", "dir": [-1, 0], "time": 0.35}]
+      }
     },
     "kaze": {
       "region": [760, 174, 330, 150],
@@ -106,6 +110,7 @@
       "duration": 1.5, "confirm_frames": 2, "confirm_window": 4, "near_miss_margin": 0.15,
       "approach": {
         "_説明": "階段の左下の角に引っかかるので、まずバニーの左下（via）へ寄り道してから向かう",
+        "premove": [{"_name": "左", "dir": [-1, 0], "time": 0.7}],
         "via": [-100, 50], "via_radius": 50, "via_pulses": 12, "via_until_dx": 40, "max_pulses": 50,
         "track_margin": 160, "pulse": 0.5, "pause": 0.2,
         "run": true
