@@ -34,6 +34,7 @@ except ImportError:  # pragma: no cover
 from .capture import Capture
 from .config import resolve
 from .hid_client import HidClient
+from .items import ItemWatcher
 from .vision import Anchor, Confirmer, SpriteDetector, Tracker, draw_detections
 
 log = logging.getLogger("bot")
@@ -79,6 +80,8 @@ class Bot:
         self.views = {k: Anchor(k, v, R) for k, v in cfg.get("views", {}).items() if not k.startswith("_")}
         self.areas = {k: Anchor(k, v, R) for k, v in cfg.get("areas", {}).items() if not k.startswith("_")}
         self.searches = {k: SpriteDetector(v, R) for k, v in cfg["searches"].items() if not k.startswith("_")}
+        ic = cfg.get("items", {})
+        self.items = ItemWatcher(ic, R) if ic.get("enabled", True) else None
         self.route = [s for s in cfg["route"] if isinstance(s, dict) and "rula" in s]
         self.home_index = next((i for i, s in enumerate(self.route) if s.get("home")), len(self.route) - 1)
         self.start = start  # None = 現在地を自動判定
@@ -286,6 +289,12 @@ class Bot:
                 log.info("はい/いいえ → はい")
                 self.hid.tap(*ui["yes"])
             elif s == "message":
+                if self.items and self.items.is_new(f):
+                    # 文字が 1 文字ずつ出る途中を読まないよう、少し待って変化が止まってから読む
+                    time.sleep(0.25)
+                    f2 = self.frame()
+                    if self.screen(f2) == "message":
+                        self.items.read(f2)
                 self.hid.tap(*ui["advance_tap"])
             elif s == "rula_list":
                 self.hid.tap(*ui["rula_close"])
@@ -578,3 +587,5 @@ class Bot:
         h = (time.time() - s["start"]) / 3600
         log.info("統計 %.2fh: 周回%d ルーラ%d 発見%d 会話%d 戦闘%d 復帰%d",
                  h, s["loops"], s["rula"], s["found"], s["talks"], s["battles"], s["recoveries"])
+        if self.items:
+            log.info("証の累計: %s", self.items.summary())

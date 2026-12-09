@@ -127,5 +127,14 @@
     "max_attempts": 3
   },
 
+  "items": {
+    "_説明": "戦闘後の「〇〇の証を手に入れた」を Windows 標準の文字認識で読んで数える。highlight は色付きで表示",
+    "enabled": true,
+    "ocr_region": [720, 599, 490, 115],
+    "highlight": ["ヒャドガードの証"],
+    "count_file": "logs/items.json",
+    "image_dir": "logs/items"
+  },
+
   "loop": { "max_battles": 0 }
 }
