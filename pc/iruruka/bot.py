@@ -18,6 +18,7 @@
     ファイルでも可: pc/PAUSE があるあいだ一時停止、pc/STOP を作ると終了
 開始・再開時は、画面の地名ラベルと景色から現在地を判定して、次の行き先を決める。
 """
+import json
 import logging
 import math
 import os
@@ -94,7 +95,13 @@ class Bot:
         self.paused = False  # p キーで切り替え
         self.seq = None
         self.last_near_save = 0.0
-        self.stats = dict(loops=0, rula=0, found=0, talks=0, battles=0, recoveries=0, start=time.time())
+        self.stats = dict(loops=0, rula=0, found=0, talks=0, battles=0, recoveries=0, start=time.time(), paused=0.0)
+        # 目標達成までの計測用に、これまでの実行の合計を logs/progress.json に残す（止めても続きから足す）
+        self.progress_path = os.path.join(self.log_dir, "progress.json")
+        self.progress_base = {}
+        if os.path.exists(self.progress_path):
+            with open(self.progress_path, encoding="utf-8") as f:
+                self.progress_base = json.load(f)
 
     # ---------------- 基本 ----------------
     def frame(self):
@@ -449,18 +456,22 @@ class Bot:
         """一時停止中: 操作は一切せず、映像だけ見ながら再開（p / PAUSE 削除）か終了（q / STOP）を待つ。"""
         self.hid.release_all()
         log.info("一時停止中（iPad を触って大丈夫です）。再開: p キー or PAUSE ファイルを消す / 終了: q キー")
-        while self.paused or os.path.exists(self.pause_file):
-            self.seq, f = self.cap.read(after_seq=self.seq)
-            if self.show:
-                img = f.copy()
-                cv2.putText(img, "PAUSED  (p: resume / q: quit)", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 255), 4)
-                s = self.cfg.get("display_scale", 0.5)
-                cv2.imshow("iruruka-bot", cv2.resize(img, None, fx=s, fy=s))
-                k = cv2.waitKey(100) & 0xFF
-                self.poll_controls(chr(k).lower() if k != 255 else None)
-            else:
-                self.poll_controls()
-                time.sleep(0.1)
+        t0 = time.time()
+        try:
+            while self.paused or os.path.exists(self.pause_file):
+                self.seq, f = self.cap.read(after_seq=self.seq)
+                if self.show:
+                    img = f.copy()
+                    cv2.putText(img, "PAUSED  (p: resume / q: quit)", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 255), 4)
+                    s = self.cfg.get("display_scale", 0.5)
+                    cv2.imshow("iruruka-bot", cv2.resize(img, None, fx=s, fy=s))
+                    k = cv2.waitKey(100) & 0xFF
+                    self.poll_controls(chr(k).lower() if k != 255 else None)
+                else:
+                    self.poll_controls()
+                    time.sleep(0.1)
+        finally:
+            self.stats["paused"] += time.time() - t0  # 計測（周回時間）から除く
         log.info("再開します")
 
     def locate(self):
@@ -535,6 +546,7 @@ class Bot:
                         need_locate = False
                     steps += 1
                     step = self.route[self.pos]
+                    gained_before = self.items.target_gained if self.items else 0
                     went_battle = self.run_step(step)
                     errors = 0
                 except PauseRequested:
@@ -561,6 +573,10 @@ class Bot:
                     time.sleep(10)
                     need_locate = True
                     continue
+                if self.items and self.items.target_gained != gained_before:
+                    self.log_stats()  # 目標アイテムが増えたらペースを更新して表示
+                    if self.items.goal_reached:
+                        raise StopRequested(f"{self.items.target} が目標の {self.items.goal} 個に到達しました！")
                 if went_battle:
                     if max_battles and self.stats["battles"] >= max_battles:
                         raise StopRequested(f"戦闘回数 {max_battles} に到達")
@@ -584,8 +600,33 @@ class Bot:
 
     def log_stats(self):
         s = self.stats
-        h = (time.time() - s["start"]) / 3600
-        log.info("統計 %.2fh: 周回%d ルーラ%d 発見%d 会話%d 戦闘%d 復帰%d",
+        h = (time.time() - s["start"] - s["paused"]) / 3600  # 一時停止中の時間は除く
+        log.info("統計 今回 %.2fh: 周回%d ルーラ%d 発見%d 会話%d 戦闘%d 復帰%d",
                  h, s["loops"], s["rula"], s["found"], s["talks"], s["battles"], s["recoveries"])
+        # これまでの合計（logs/progress.json）
+        b = self.progress_base
+        tot = {k: b.get(k, 0) + s[k] for k in ("loops", "rula", "found", "talks", "battles")}
+        tot["hours"] = b.get("hours", 0.0) + h
         if self.items:
-            log.info("証の累計: %s", self.items.summary())
+            tot["target_gained"] = b.get("target_gained", 0) + self.items.target_gained
+        try:
+            with open(self.progress_path, "w", encoding="utf-8") as f:
+                json.dump(tot, f, ensure_ascii=False, indent=2)
+        except OSError as e:
+            log.warning("progress.json を保存できません: %s", e)
+        log.info("統計 累計 %.2fh: 周回%d 発見%d 戦闘%d",
+                 tot["hours"], tot["loops"], tot["found"], tot["battles"])
+        if self.items:
+            it = self.items
+            left = max(0, it.goal - it.owned)
+            g = tot["target_gained"]
+            if g and tot["hours"] > 0:
+                rate = g / tot["hours"]
+                eta = left / rate
+                pace = (f"{rate:.2f}個/時（戦闘 {tot['battles'] / g:.1f} 回に 1 個）"
+                        f" → あと約 {eta:.0f} 時間（{eta / 24:.1f} 日）")
+            else:
+                pace = "ペースは 1 個目が取れたら計算します"
+            log.info("統計 %s: 所持 %d/%d（残り %d）今回 +%d / 累計 +%d  %s",
+                     it.target, it.owned, it.goal, left, it.target_gained, g, pace)
+            log.info("証（ボットで入手した分）: %s", it.summary())

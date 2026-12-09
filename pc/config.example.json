@@ -132,6 +132,10 @@
     "enabled": true,
     "ocr_region": [720, 599, 490, 115],
     "highlight": ["ヒャドガードの証"],
+    "target": "ヒャドガードの証",
+    "env_file": ".env",
+    "owned_key": "HYADO_GUARD_OWNED",
+    "goal_key": "HYADO_GUARD_GOAL",
     "count_file": "logs/items.json",
     "image_dir": "logs/items"
   },

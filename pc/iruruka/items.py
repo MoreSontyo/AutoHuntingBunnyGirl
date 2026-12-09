@@ -3,6 +3,11 @@
 文字の読み取りは Windows 標準の OCR（ocr.ps1）。追加インストール不要。
 数は count_file（既定 logs/items.json）に保存するので、ボットを止めても累計が続く。
 highlight に書いたアイテム（既定: ヒャドガードの証）はターミナルに色付きで表示する。
+
+target（既定: ヒャドガードの証）の「いまの所持数」と「目標数」は pc/.env（git に入れない）に書く:
+    HYADO_GUARD_OWNED=11
+    HYADO_GUARD_GOAL=999
+入手するたびにボットが OWNED を 1 増やして書き戻す。手で持ち数を直したいときは .env を書き換える。
 """
 import json
 import logging
@@ -28,6 +33,36 @@ _NORM = str.maketrans({"ャ": "ヤ", "ュ": "ユ", "ョ": "ヨ", "ッ": "ツ", "
 
 def norm(s):
     return re.sub(r"\s+", "", s).translate(_NORM)
+
+
+def read_env(path):
+    vals = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    vals[k.strip()] = v.strip()
+    return vals
+
+
+def write_env_value(path, key, value):
+    """.env の 1 項目だけ書き換える（コメントや他の行はそのまま）。"""
+    lines = []
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    for i, line in enumerate(lines):
+        if not line.lstrip().startswith("#") and line.split("=", 1)[0].strip() == key:
+            lines[i] = f"{key}={value}"
+            break
+    else:
+        lines.append(f"{key}={value}")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
 
 
 def enable_ansi():
@@ -65,6 +100,20 @@ class ItemWatcher:
                 self.counts = json.load(f)
         self.session = {}
         self.last_crop = None
+        # 目標アイテムの所持数・目標数（.env）
+        self.target = cfg.get("target", "ヒャドガードの証")
+        self.env_path = resolve(cfg.get("env_file", ".env"))
+        self.owned_key = cfg.get("owned_key", "HYADO_GUARD_OWNED")
+        self.goal_key = cfg.get("goal_key", "HYADO_GUARD_GOAL")
+        if not os.path.exists(self.env_path):
+            with open(self.env_path, "w", encoding="utf-8") as f:
+                f.write(f"# {self.target} のいまの所持数と目標数（入手するたびにボットが OWNED を書き換える）\n"
+                        f"{self.owned_key}=0\n{self.goal_key}=999\n")
+            log.warning("%s を作りました。%s にいまの所持数を書いてください", self.env_path, self.owned_key)
+        env = read_env(self.env_path)
+        self.owned = int(env.get(self.owned_key, 0) or 0)
+        self.goal = int(env.get(self.goal_key, 999) or 999)
+        self.target_gained = 0  # 今回のセッションで増えた数
         self.tmp = os.path.join(tempfile.gettempdir(), "iruruka_msg.png")
         enable_ansi()
 
@@ -100,6 +149,8 @@ class ItemWatcher:
         hit = any(h == n or h in n for h in self.highlight)
         # 正規化して同じ名前なら同じアイテムとして数える（OCR の揺れ対策）
         key = next((k for k in self.counts if norm(k) == n), item)
+        if n == norm(self.target):
+            key = self.target  # 目標アイテムは正しい表記で数える
         self.counts[key] = self.counts.get(key, 0) + 1
         self.session[key] = self.session.get(key, 0) + 1
         with open(self.path, "w", encoding="utf-8") as f:
@@ -107,10 +158,24 @@ class ItemWatcher:
         tag = time.strftime("%Y%m%d_%H%M%S")
         cv2.imwrite(os.path.join(self.save_dir, f"{tag}_{key}.png"), self.crop(frame))
         total, now = self.counts[key], self.session[key]
-        log.info("入手: %s（累計 %d 個 / 今回 %d 個）  [%s]", key, total, now, text)
+        log.info("入手: %s（ボットで累計 %d 個 / 今回 %d 個）  [%s]", key, total, now, text)
+        is_target = n == norm(self.target)
+        if is_target:
+            self.owned += 1
+            self.target_gained += 1
+            write_env_value(self.env_path, self.owned_key, self.owned)
         if hit:
-            line = f"★ {key} を手に入れた！  累計 {total} 個（今回 {now} 個）"
+            if is_target:
+                line = (f"★ {key} を手に入れた！  所持 {self.owned}/{self.goal}"
+                        f"（残り {max(0, self.goal - self.owned)}）  今回 {now} 個")
+            else:
+                line = f"★ {key} を手に入れた！  累計 {total} 個（今回 {now} 個）"
             print(f"{self.color}{line}\033[0m", file=sys.stderr, flush=True)
+            log.info(line)
+
+    @property
+    def goal_reached(self):
+        return self.owned >= self.goal
 
     def summary(self):
         if not self.counts:
