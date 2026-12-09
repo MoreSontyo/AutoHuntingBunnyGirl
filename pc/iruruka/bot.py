@@ -334,8 +334,16 @@ class Bot:
         tab, row_y = step["rula"]
         for attempt in range(3):
             self.ensure_field()
-            self.hid.tap(*ui["rula_button"])
-            got, _ = self.wait_screen("rula_list", 4, text="RULA")
+            # 戦闘のあとはバニーが去るまで操作を受け付けない時間があり、その間のタップは無視される。
+            # 一覧が開くまで、少し待っては押し直す（警告は出さない）
+            got, taps = None, 0
+            deadline = time.monotonic() + ui.get("rula_open_timeout", 6)
+            while got is None and time.monotonic() < deadline:
+                self.hid.tap(*ui["rula_button"])
+                taps += 1
+                got, _ = self.wait_screen("rula_list", ui.get("rula_retap", 1.2), text="RULA")
+            if got and taps > 1:
+                log.info("ルーラの一覧が %d 回目のタップで開いた", taps)
             if not got:
                 log.warning("ルーラの一覧が開かない（%d 回目）", attempt + 1)
                 continue
