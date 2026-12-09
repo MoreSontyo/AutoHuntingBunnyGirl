@@ -401,23 +401,55 @@ class Bot:
         log.info("%s: いない（best=%.2f）", step["name"], best_all)
         return None
 
-    def approach_and_talk(self, target, key):
-        """スティックを短く倒して近づく → 離して確認、を繰り返す。話しかけアイコンが出たら中央タップ。"""
-        ac = self.cfg["approach"]
-        ui = self.ui
+    def _motion(self, a, b, ac):
+        """2 枚のフレームで、3D 画面（プレイヤーの周りを除く）がどれだけ変わったか。歩けていればカメラごと動くので大きい。"""
+        x, y, w, h = ac.get("motion_region", [700, 64, 520, 430])
+        ga = cv2.cvtColor(cv2.resize(a[y:y + h, x:x + w], None, fx=0.25, fy=0.25), cv2.COLOR_BGR2GRAY)
+        gb = cv2.cvtColor(cv2.resize(b[y:y + h, x:x + w], None, fx=0.25, fy=0.25), cv2.COLOR_BGR2GRAY)
+        diff = cv2.absdiff(ga, gb)
         px, py = ac["player_pos"]
-        cx, cy = ui["stick_center"]
-        r = ui.get("stick_radius", 100)
+        m = 70  # プレイヤー自身の足踏みは数えない
+        x0, y0 = max(0, (px - m - x) // 4), max(0, (py - m - y) // 4)
+        diff[y0:max(0, (py + m - y) // 4), x0:max(0, (px + m - x) // 4)] = 0
+        return float(cv2.mean(diff)[0])
+
+    def _stick(self, dx, dy, pulse):
+        cx, cy = self.ui["stick_center"]
+        r = self.ui.get("stick_radius", 100)
+        d = math.hypot(dx, dy) or 1.0
+        self.hid.press_at(cx, cy)
+        self.hid.move_held(cx + dx / d * r, cy + dy / d * r)
+        time.sleep(pulse)
+        self.hid.release()
+
+    def approach_and_talk(self, target, key):
+        """スティックを短く倒して近づく → 離して確認、を繰り返す。話しかけアイコンが出たら中央タップ。
+
+        - 地点ごとの設定（searches.<key>.approach）が共通の approach を上書きする。
+        - via: [dx, dy] があると、まず「バニーの位置 + via」を目指し、そこに着いてからバニーへ向かう（障害物をよける寄り道）。
+        - 歩いても画面がほとんど動かない（引っかかった）ときは、detour の向き（left / right）へ横に一歩よけてから進み直す。
+        """
+        ac = {**self.cfg["approach"], **self.cfg["searches"][key].get("approach", {})}
+        px, py = ac["player_pos"]
+        cx, cy = self.ui["stick_center"]
         tracker = Tracker(ac.get("track_margin", 90), ac.get("track_min", 0.45))
         f = self.frame()
         tracker.init(f, target)
         det = self.searches[key]
+        via = ac.get("via")
+        via_left = ac.get("via_pulses", 8) if via else 0
+        stuck, prev, moves = 0, None, []
         lost = 0
+        # 止まっているときの画面の揺れ（溶岩や木の揺れ）を先に測り、それより十分大きく動いたら「歩けた」とみなす
+        f2 = self.frame(); time.sleep(ac.get("pulse", 0.35) + ac.get("pause", 0.3))
+        idle = self._motion(f2, self.frame(), ac)
+        moved_min = max(idle * ac.get("stuck_ratio", 1.5), idle + ac.get("stuck_motion", 2.0))
+        last_t = None
         for n in range(ac.get("max_pulses", 30)):
             f = self.frame()
             s = self.screen(f)
             if self.anchors["talk"].check(f):
-                log.info("話しかけアイコン → タップ（%d 歩目）", n)
+                log.info("話しかけアイコン → タップ（%d 歩目）画面の動き=%s（静止 %.1f）", n, moves, idle)
                 self.hid.tap(cx, cy)
                 self.stats["talks"] += 1
                 return "talk"
@@ -440,15 +472,39 @@ class Bot:
             else:
                 lost = 0
                 tx, ty = box
-            self._show(f, text=f"APPROACH -> ({tx:.0f},{ty:.0f})")
+            # 引っかかり判定: 前回の一歩で、画面もバニーの位置もほとんど動かなかった
+            if prev is not None:
+                mv = self._motion(prev, f, ac)
+                moves.append(round(mv, 1))
+                far = math.hypot(tx - px, ty - py) > ac.get("near_dist", 90)  # 近くは歩幅が小さいので判定しない
+                still = last_t is not None and box is not None and                     math.hypot(tx - last_t[0], ty - last_t[1]) < ac.get("stuck_px", 4)
+                stuck = stuck + 1 if far and still and mv < moved_min else 0
+            last_t = (tx, ty) if box is not None else None
             vx, vy = tx - px, ty - py
-            d = math.hypot(vx, vy) or 1.0
+            goal = "bunny"
+            if via_left > 0:
+                gx, gy = tx + via[0] - px, ty + via[1] - py
+                if math.hypot(gx, gy) > ac.get("via_radius", 40):
+                    vx, vy, goal = gx, gy, "via"
+                    via_left -= 1
+                else:
+                    log.info("寄り道の目印に着いた（%d 歩目）→ バニーへ", n)
+                    via_left = 0
+            if stuck >= ac.get("stuck_pulses", 2):
+                side = 1 if ac.get("detour", "left") == "left" else -1
+                log.info("引っかかったので%sへよける（%d 歩目）", "左" if side > 0 else "右", n)
+                # 進む向きを detour_angle 度だけ横へずらす（90 度だと後ろに下がりがちなので、前へ進みつつ回り込む）
+                a = math.radians(ac.get("detour_angle", 60)) * side
+                vx, vy, goal = vx * math.cos(a) + vy * math.sin(a), -vx * math.sin(a) + vy * math.cos(a), "detour"
+                stuck = 0
+            self._show(f, text=f"APPROACH[{goal}] -> ({tx:.0f},{ty:.0f})")
+            d = math.hypot(tx - px, ty - py)
             pulse = ac.get("pulse", 0.35) if d > ac.get("near_dist", 90) else ac.get("pulse_near", 0.15)
-            self.hid.press_at(cx, cy)
-            self.hid.move_held(cx + vx / d * r, cy + vy / d * r)
-            time.sleep(pulse)
-            self.hid.release()
+            prev = f
+            self._stick(vx, vy, pulse)
             time.sleep(ac.get("pause", 0.3))
+        log.warning("接近できなかった（%d 歩）画面の動き=%s（静止 %.1f）", n + 1, moves, idle)
+        self.save("errors", self.frame(), tag=f"approach_timeout_{key}")
         return "timeout"
 
     # ---------------- 一時停止・現在地 ----------------

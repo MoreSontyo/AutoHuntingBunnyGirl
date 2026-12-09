@@ -103,7 +103,11 @@
       "region": [760, 174, 330, 150],
       "scale": 1.0,
       "templates": [ { "path": "templates/bunny/kaze_*.png", "threshold": 0.7 } ],
-      "duration": 1.5, "confirm_frames": 2, "confirm_window": 4, "near_miss_margin": 0.15
+      "duration": 1.5, "confirm_frames": 2, "confirm_window": 4, "near_miss_margin": 0.15,
+      "approach": {
+        "_説明": "階段の左下の角に引っかかるので、まずバニーの左下（via）へ寄り道してから向かう",
+        "via": [-100, 50], "via_radius": 50, "via_pulses": 8, "max_pulses": 40
+      }
     }
   },
 
@@ -117,7 +121,9 @@
     "max_pulses": 30,
     "lost_pulses": 4,
     "track_margin": 90,
-    "track_min": 0.45
+    "track_min": 0.45,
+    "stuck_pulses": 2, "stuck_px": 4, "stuck_ratio": 1.5, "stuck_motion": 2.0,
+    "detour": "left"
   },
 
   "recovery": {
