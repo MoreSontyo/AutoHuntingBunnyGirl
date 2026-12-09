@@ -2,6 +2,8 @@
 
   python run.py --config config.json --show            # 本番（画面表示つき）
   python run.py --config config.json --dry-run --show  # タップせず判定だけ確認
+  python run.py --start 1 --show                       # route の 2 番目（死者の城）から始める
+既定はさいごのカギの世界にいる状態から始める（route の先頭 = てんくうへのルーラ）。
 """
 import argparse
 import logging
@@ -16,6 +18,9 @@ def main():
     ap.add_argument("--config", default="config.json")
     ap.add_argument("--dry-run", action="store_true", help="Pi に送らず、操作をログ表示だけ")
     ap.add_argument("--show", action="store_true", help="判定結果をウィンドウ表示（q で停止）")
+    ap.add_argument("--start", type=int, default=0, help="最初に向かう route の番号（0 始まり）")
+    ap.add_argument("--max-steps", type=int, default=0, help="この回数ルーラしたら終了（動作確認用。0 = 無制限）")
+    ap.add_argument("--shots", action="store_true", help="到着・向き変更のたびに画面を logs/views に保存（動作確認用）")
     a = ap.parse_args()
     cfg = load_config(a.config)
     log_dir = resolve(cfg, cfg.get("log_dir", "logs"))
@@ -25,7 +30,8 @@ def main():
         format="%(asctime)s %(levelname)s %(message)s",
         handlers=[logging.StreamHandler(), logging.FileHandler(os.path.join(log_dir, "bot.log"), encoding="utf-8")],
     )
-    Bot(cfg, dry_run=a.dry_run, show=a.show).run()
+    Bot(cfg, dry_run=a.dry_run, show=a.show, start=a.start,
+        max_steps=a.max_steps, shots=a.shots).run()
 
 
 if __name__ == "__main__":

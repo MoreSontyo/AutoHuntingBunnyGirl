@@ -1,5 +1,5 @@
 {
-  "_説明": "座標はすべてキャプチャ映像のピクセル座標（grab_tool で確認）。0 や [0,0] の箇所は自分の環境で埋める。",
+  "_説明": "座標はすべてキャプチャ映像（1920x1080）のピクセル座標。下の値は iPad を縦向きで screen_rect [620,54,680,972] に映した場合のもの。画面の映り方が違えば grab_tool で取り直す。",
 
   "capture": {
     "device": 0,
@@ -15,7 +15,7 @@
     "port": 5555,
     "mode": "abs",
     "click_via": "rel",
-    "screen_rect": [240, 0, 1440, 1080],
+    "screen_rect": [620, 54, 680, 972],
     "rel_gain": [1.0, 1.0],
     "home_counts": 4000,
     "rel_step": 6,
@@ -27,72 +27,95 @@
   "log_dir": "logs",
   "stop_file": "STOP",
   "field_check_timeout": 3,
+  "field_stable": 0.8,
+  "resolve_timeout": 240,
 
-  "anchors": {
-    "_説明": "その画面でだけ必ず出る固定UIを切り出す。region はその UI が出る位置（grab_tool の c で表示される値）",
-    "field":          { "template": "templates/anchor_field.png",   "region": [0, 0, 100, 100], "threshold": 0.85 },
-    "menu":           { "template": "templates/anchor_menu.png",    "region": [0, 0, 100, 100], "threshold": 0.85 },
-    "rula_list":      { "template": "templates/anchor_rula.png",    "region": [0, 0, 100, 100], "threshold": 0.85 },
-    "battle_command": { "template": "templates/anchor_battle.png",  "region": [0, 0, 100, 100], "threshold": 0.85 }
+  "ui": {
+    "_説明": "タップする位置",
+    "rula_button": [1140, 980],
+    "rula_tabs": { "this": [888, 252], "other": [1032, 252] },
+    "rula_row_x": 900,
+    "rula_decide_x": 1107,
+    "rula_close": [733, 980],
+    "rula_tab_wait": 0.5,
+    "rula_row_wait": 0.5,
+    "rula_fade_timeout": 8,
+    "rula_arrive_timeout": 15,
+    "camera_button": [1153, 779],
+    "stick_center": [960, 880],
+    "stick_radius": 100,
+    "advance_tap": [960, 700],
+    "advance_interval": 0.8,
+    "unknown_tap_after": 1.0,
+    "yes": [1055, 866],
+    "battle_fight": [763, 916]
   },
 
-  "rula_sequence": [
-    { "_note": "メニューを開く",           "tap": [0, 0], "wait": "menu",      "timeout": 5 },
-    { "_note": "じゅもん/どうぐ等→ルーラ", "tap": [0, 0], "wait": "rula_list", "timeout": 5 },
-    { "_note": "行き先（世界）",           "tap": [0, 0], "sleep": 0.6 },
-    { "_note": "行き先（場所）",           "tap": [0, 0], "sleep": 0.6 },
-    { "_note": "到着してフィールドに戻る", "wait": "field", "timeout": 25, "settle": 1.5 }
+  "anchors": {
+    "_説明": "その画面でだけ出る固定UIの切り抜き。region はその UI が出る位置 [x,y,w,h]",
+    "field":          { "template": "templates/anchor_field.png",   "region": [1100, 940, 82, 78],  "threshold": 0.8 },
+    "rula_list":      { "template": "templates/anchor_rula.png",    "region": [900, 92, 120, 40],   "threshold": 0.85 },
+    "message":        { "template": "templates/anchor_message.png", "region": [706, 591, 36, 36],   "threshold": 0.85 },
+    "yesno":          { "template": "templates/anchor_yesno.png",   "region": [820, 842, 90, 48],   "threshold": 0.8 },
+    "battle_command": { "template": "templates/anchor_battle.png",  "region": [708, 876, 110, 80],  "threshold": 0.8 },
+    "talk":           { "template": "templates/anchor_talk.png",    "region": [928, 852, 64, 64],   "threshold": 0.8 }
+  },
+
+  "views": {
+    "_説明": "到着地点の景色の切り抜き（違ったら logs/views に保存して警告するだけ）",
+    "tenkuu":      { "template": "templates/view_tenkuu.png",      "region": [710, 184, 500, 150], "threshold": 0.6, "margin": 30 },
+    "shisha":      { "template": "templates/view_shisha.png",      "region": [770, 64, 380, 120],  "threshold": 0.6, "margin": 30 },
+    "shisha_left": { "template": "templates/view_shisha_left*.png", "region": [700, 120, 520, 300], "threshold": 0.7, "margin": 40 },
+    "kaze":        { "template": "templates/view_kaze*.png",       "region": [950, 164, 270, 190], "threshold": 0.6, "margin": 30, "gray": true },
+    "saigo":       { "template": "templates/view_saigo.png",       "region": [710, 284, 500, 190], "threshold": 0.6, "margin": 30 }
+  },
+
+  "route": [
+    "rula: [タブ, 行の y]。タブは this=この世界で移動 / other=異世界に移動。行は 326 から 54 ずつ下がる",
+    { "name": "てんくうのカギの世界", "rula": ["other", 542], "view": "tenkuu" },
+    { "name": "死者の城", "rula": ["this", 704], "view": "shisha",
+      "actions": [ { "_note": "左を向く。カメラ操作は反転なので右へドラッグ。景色が shisha_left に合うまで少しずつ回す",
+                     "turn": { "view": "shisha_left", "dx": 60, "hold": 0.06, "max_steps": 20 } } ],
+      "view_after": "shisha_left", "search": "shisha" },
+    { "name": "風の塔", "rula": ["this", 650],
+      "actions": [ { "_note": "左斜め前の木の方を向く（右へドラッグ）", "turn": { "view": "kaze", "dx": 60, "hold": 0.05, "max_steps": 12 } } ],
+      "view_after": "kaze", "search": "kaze" },
+    { "name": "さいごのカギの世界", "rula": ["other", 650], "view": "saigo", "home": true }
   ],
 
-  "search": {
-    "_説明": "region はモンスターが映る範囲（ボタン類などのUIを除く）。templates は bunny_*.png をまとめて読む",
-    "region": [240, 120, 1440, 840],
-    "scale": 0.5,
-    "templates": [ { "path": "templates/bunny_*.png", "threshold": 0.78 } ],
-    "color_check": null,
-    "nms_dist": 40,
-    "duration": 3.0,
-    "confirm_frames": 3,
-    "confirm_window": 6,
-    "near_miss_margin": 0.08
+  "searches": {
+    "_説明": "地点ごとのバニーガール探索。region は探す範囲、templates は切り抜き画像（複数可）",
+    "shisha": {
+      "region": [720, 154, 460, 230],
+      "scale": 0.5,
+      "templates": [ { "path": "templates/bunny/shisha_*.png", "threshold": 0.7 } ],
+      "duration": 1.5, "confirm_frames": 2, "confirm_window": 4, "near_miss_margin": 0.15
+    },
+    "kaze": {
+      "region": [760, 174, 330, 150],
+      "scale": 1.0,
+      "templates": [ { "path": "templates/bunny/kaze_*.png", "threshold": 0.7 } ],
+      "duration": 1.5, "confirm_frames": 2, "confirm_window": 4, "near_miss_margin": 0.15
+    }
   },
 
   "approach": {
-    "player_pos": [960, 600],
-    "stick_center": [500, 800],
-    "stick_radius": 120,
-    "steer_interval": 0.08,
-    "lost_frames": 10,
-    "encounter_wait": 12,
-    "timeout": 20
-  },
-
-  "battle": {
-    "command_actions": [
-      { "_note": "例: たたかう（作戦で自動）", "tap": [0, 0], "sleep": 0.5 }
-    ],
-    "advance_tap": [960, 900],
-    "advance_interval": 0.6,
-    "timeout": 240,
-    "enemy_check": {
-      "enabled": false,
-      "_説明": "戦闘画面の敵がバニーガールか確認し、違えば flee_actions で逃げる",
-      "region": [240, 100, 1440, 500],
-      "scale": 0.5,
-      "templates": [ { "path": "templates/enemy_bunny_*.png", "threshold": 0.8 } ]
-    },
-    "flee_actions": [
-      { "_note": "にげる", "tap": [0, 0], "sleep": 1.0 }
-    ]
+    "_説明": "スティックを pulse 秒倒す → 離して pause 秒待って確認、を繰り返して近づく",
+    "player_pos": [960, 384],
+    "pulse": 0.35,
+    "pulse_near": 0.15,
+    "near_dist": 90,
+    "pause": 0.3,
+    "max_pulses": 30,
+    "lost_pulses": 4,
+    "track_margin": 90,
+    "track_min": 0.45
   },
 
   "recovery": {
-    "_説明": "想定外の画面からフィールドへ戻すための操作（例: 閉じる/戻るボタンを数回）",
-    "actions": [
-      { "tap": [0, 0], "sleep": 1.0 },
-      { "tap": [0, 0], "sleep": 1.0 }
-    ],
-    "wait": 8,
+    "_説明": "フィールドに戻れないときの追加操作（会話・戦闘・ルーラ一覧は自動で処理する）",
+    "actions": [],
+    "wait": 60,
     "max_attempts": 3
   },
 

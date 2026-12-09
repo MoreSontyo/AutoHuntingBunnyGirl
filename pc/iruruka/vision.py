@@ -66,14 +66,34 @@ class Anchor:
 
     def __init__(self, name, cfg, resolve):
         self.name = name
-        self.tpl = Template(resolve(cfg["template"]), cfg.get("threshold", 0.85))
+        # template は 1 枚でも、リスト／ワイルドカードで複数枚でもよい（昼・夕方・夜など）。一番合うもので判定
+        pats = cfg["template"] if isinstance(cfg["template"], list) else [cfg["template"]]
+        paths = [p for pat in pats for p in sorted(glob.glob(resolve(pat)))]
+        if not paths:
+            raise FileNotFoundError(f"テンプレートがありません: {pats}")
+        self.tpls = [Template(p, cfg.get("threshold", 0.85)) for p in paths]
+        self.tpl = self.tpls[0]
         self.region = cfg.get("region")  # [x,y,w,h]。None なら全画面
         self.margin = cfg.get("margin", 12)
+        # gray: 明るさ・色味が変わる景色（ゲーム内の時間帯で空や光が変わる）向けにグレースケールで比べる
+        self.gray = bool(cfg.get("gray", False))
+        if self.gray:
+            self.gtpls = [cv2.cvtColor(t.img, cv2.COLOR_BGR2GRAY) for t in self.tpls]
 
     def score(self, frame):
         img = crop(frame, self.region, self.margin)[0] if self.region else frame
-        res = match(img, self.tpl)
-        return 0.0 if res is None else float(res.max())
+        best = 0.0
+        if self.gray:
+            g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            for gt in self.gtpls:
+                if g.shape[0] >= gt.shape[0] and g.shape[1] >= gt.shape[1]:
+                    best = max(best, float(cv2.matchTemplate(g, gt, cv2.TM_CCOEFF_NORMED).max()))
+            return best
+        for t in self.tpls:
+            res = match(img, t)
+            if res is not None:
+                best = max(best, float(res.max()))
+        return best
 
     def check(self, frame):
         return self.score(frame) >= self.tpl.threshold
@@ -103,6 +123,7 @@ class SpriteDetector:
                 raise FileNotFoundError(f"テンプレートがありません: {t['path']}")
             for p in paths:
                 self.templates.append(Template(p, t.get("threshold", 0.8), self.scale))
+        self.min_threshold = min(t.threshold for t in self.templates)
         self.nms_dist = cfg.get("nms_dist", 40)
         self.max_candidates = cfg.get("max_candidates", 30)
         cc = cfg.get("color_check")
@@ -152,6 +173,39 @@ class SpriteDetector:
                     ok.append(d)
             kept = ok
         return kept, best
+
+
+class Tracker:
+    """見つけた相手を追いかける用。直前フレームの切り抜きを近くで探し、見つかるたびに切り抜きを更新する
+    （近づくと大きさ・向きが少しずつ変わるのに追従できる）。"""
+
+    def __init__(self, margin=90, min_score=0.45):
+        self.margin = margin
+        self.min_score = min_score
+        self.tpl = None
+        self.x = self.y = 0.0
+
+    def init(self, frame, det):
+        self.w, self.h = int(det.w), int(det.h)
+        self.x, self.y = float(det.x), float(det.y)
+        self.tpl = crop(frame, self._box())[0].copy()
+
+    def _box(self):
+        return (int(self.x - self.w / 2), int(self.y - self.h / 2), self.w, self.h)
+
+    def update(self, frame):
+        if self.tpl is None or self.tpl.size == 0:
+            return None
+        roi, (ox, oy) = crop(frame, self._box(), self.margin)
+        if roi.shape[0] < self.tpl.shape[0] or roi.shape[1] < self.tpl.shape[1]:
+            return None
+        res = cv2.matchTemplate(roi, self.tpl, cv2.TM_CCOEFF_NORMED)
+        _, s, _, (mx, my) = cv2.minMaxLoc(res)
+        if s < self.min_score:
+            return None
+        self.x, self.y = ox + mx + self.w / 2, oy + my + self.h / 2
+        self.tpl = crop(frame, self._box())[0].copy()
+        return self.x, self.y
 
 
 class Confirmer:

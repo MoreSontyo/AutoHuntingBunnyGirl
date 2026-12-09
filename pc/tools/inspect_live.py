@@ -18,16 +18,19 @@ from iruruka.config import load_config, resolve  # noqa: E402
 from iruruka.vision import Anchor, SpriteDetector, draw_detections  # noqa: E402
 
 
-def analyze(frame, anchors, det):
+def analyze(frame, anchors, dets_by_key):
     lines = []
     for k, a in anchors.items():
         s = a.score(frame)
         lines.append(f"{k:16s} {s:.3f} / {a.tpl.threshold:.2f} {'OK' if s >= a.tpl.threshold else '--'}")
-    dets, best = det.detect(frame)
-    lines.append(f"bunny best={best:.3f} hits={len(dets)}")
-    for d in dets[:5]:
-        lines.append(f"  {d.name} {d.score:.3f} at ({d.x:.0f},{d.y:.0f}) color={d.color_ratio:.2f}")
-    return lines, dets
+    found = []
+    for key, det in dets_by_key.items():
+        dets, best = det.detect(frame)
+        lines.append(f"bunny[{key}] best={best:.3f} hits={len(dets)}")
+        for d in dets[:3]:
+            lines.append(f"  {d.name} {d.score:.3f} at ({d.x:.0f},{d.y:.0f})")
+        found += dets
+    return lines, found
 
 
 def main():
@@ -38,7 +41,8 @@ def main():
     cfg = load_config(a.config)
     R = lambda p: resolve(cfg, p)
     anchors = {k: Anchor(k, v, R) for k, v in cfg["anchors"].items() if not k.startswith("_")}
-    det = SpriteDetector(cfg["search"], R)
+    anchors.update({"view:" + k: Anchor(k, v, R) for k, v in cfg.get("views", {}).items() if not k.startswith("_")})
+    det = {k: SpriteDetector(v, R) for k, v in cfg["searches"].items() if not k.startswith("_")}
     scale = cfg.get("display_scale", 0.5)
 
     if a.images:
@@ -53,9 +57,12 @@ def main():
     while True:
         f = cap.read()[1]
         lines, dets = analyze(f, anchors, det)
-        view = draw_detections(f, dets, det.region)
+        view = draw_detections(f, dets)
+        for d in det.values():
+            x, y, w, h = d.region
+            cv2.rectangle(view, (x, y), (x + w, y + h), (255, 200, 0), 2)
         for i, s in enumerate(lines):
-            cv2.putText(view, s, (20, 40 + 34 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 2)
+            cv2.putText(view, s, (20, 40 + 30 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
         cv2.imshow("inspect", cv2.resize(view, None, fx=scale, fy=scale))
         if cv2.waitKey(30) & 0xFF in (ord("q"), 27):
             break
