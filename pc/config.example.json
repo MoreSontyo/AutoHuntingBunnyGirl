@@ -26,6 +26,7 @@
   "display_scale": 0.5,
   "log_dir": "logs",
   "stop_file": "STOP",
+  "pause_file": "PAUSE",
   "field_check_timeout": 3,
   "field_stable": 0.8,
   "resolve_timeout": 240,
@@ -66,21 +67,28 @@
     "tenkuu":      { "template": "templates/view_tenkuu.png",      "region": [710, 184, 500, 150], "threshold": 0.6, "margin": 30 },
     "shisha":      { "template": "templates/view_shisha.png",      "region": [770, 64, 380, 120],  "threshold": 0.6, "margin": 30 },
     "shisha_left": { "template": "templates/view_shisha_left*.png", "region": [700, 120, 520, 300], "threshold": 0.7, "margin": 40 },
+    "kaze_front":  { "template": "templates/view_front_kaze.png",   "region": [830, 100, 390, 250], "threshold": 0.6, "margin": 40, "gray": true },
     "kaze":        { "template": "templates/view_kaze*.png",       "region": [950, 164, 270, 190], "threshold": 0.6, "margin": 30, "gray": true },
     "saigo":       { "template": "templates/view_saigo.png",       "region": [710, 284, 500, 190], "threshold": 0.6, "margin": 30 }
   },
 
+  "areas": {
+    "_説明": "フィールドの地名ラベル。開始・再開時の現在地判定に使う。景色が合わないときは next の地点へ向かう",
+    "saigo":  { "template": "templates/area_saigo.png",  "region": [790, 692, 110, 26], "threshold": 0.8, "next": 0 },
+    "tenkuu": { "template": "templates/area_tenkuu.png", "region": [790, 692, 110, 26], "threshold": 0.8, "next": 3 }
+  },
+
   "route": [
     "rula: [タブ, 行の y]。タブは this=この世界で移動 / other=異世界に移動。行は 326 から 54 ずつ下がる",
-    { "name": "てんくうのカギの世界", "rula": ["other", 542], "view": "tenkuu" },
-    { "name": "死者の城", "rula": ["this", 704], "view": "shisha",
+    { "name": "てんくうのカギの世界", "rula": ["other", 542], "area": "tenkuu", "view": "tenkuu" },
+    { "name": "死者の城", "rula": ["this", 704], "area": "tenkuu", "view": "shisha",
       "actions": [ { "_note": "左を向く。カメラ操作は反転なので右へドラッグ。景色が shisha_left に合うまで少しずつ回す",
                      "turn": { "view": "shisha_left", "dx": 60, "hold": 0.06, "max_steps": 20 } } ],
       "view_after": "shisha_left", "search": "shisha" },
-    { "name": "風の塔", "rula": ["this", 650],
+    { "name": "風の塔", "rula": ["this", 650], "area": "tenkuu", "view": "kaze_front",
       "actions": [ { "_note": "左斜め前の木の方を向く（右へドラッグ）", "turn": { "view": "kaze", "dx": 60, "hold": 0.05, "max_steps": 12 } } ],
       "view_after": "kaze", "search": "kaze" },
-    { "name": "さいごのカギの世界", "rula": ["other", 650], "view": "saigo", "home": true }
+    { "name": "さいごのカギの世界", "rula": ["other", 650], "area": "saigo", "view": "saigo", "home": true }
   ],
 
   "searches": {

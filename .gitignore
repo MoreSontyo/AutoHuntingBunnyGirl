@@ -3,6 +3,7 @@ __pycache__/
 pc/logs/
 pc/captures/
 pc/STOP
+pc/PAUSE
 pc/config.json
 # 公開リポジトリにするなら、ゲーム画面の切り出し画像も除外がおすすめ
 pc/templates/

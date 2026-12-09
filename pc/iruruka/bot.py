@@ -13,13 +13,23 @@
     battle_command > yesno > message > rula_list > field の優先順。
     field だけが見えている状態を「フィールド（操作できる）」とみなす。
 想定外の画面が続いたら復帰操作をして、それでも戻らなければ安全のため停止する。
+
+操作（コンソールか --show のウィンドウで）:  p = 一時停止／再開、 q = 終了
+    ファイルでも可: pc/PAUSE があるあいだ一時停止、pc/STOP を作ると終了
+開始・再開時は、画面の地名ラベルと景色から現在地を判定して、次の行き先を決める。
 """
 import logging
 import math
 import os
 import time
+import traceback
 
 import cv2
+
+try:
+    import msvcrt  # Windows のコンソールでキー入力を拾う
+except ImportError:  # pragma: no cover
+    msvcrt = None
 
 from .capture import Capture
 from .config import resolve
@@ -40,8 +50,22 @@ class StopRequested(Exception):
     pass
 
 
+class PauseRequested(Exception):
+    pass
+
+
+def keep_pc_awake(on=True):
+    """動いているあいだ Windows がスリープしないようにする（画面は消えてもよい）。"""
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+    except Exception:
+        pass
+
+
 class Bot:
-    def __init__(self, cfg, dry_run=False, show=False, start=0, max_steps=0, shots=False):
+    def __init__(self, cfg, dry_run=False, show=False, start=None, max_steps=0, shots=False):
         self.cfg = cfg
         self.max_steps = max_steps
         self.shots = shots
@@ -53,14 +77,18 @@ class Bot:
         self.hid = HidClient(cfg["hid"], dry_run=dry_run)
         self.anchors = {k: Anchor(k, v, R) for k, v in cfg["anchors"].items() if not k.startswith("_")}
         self.views = {k: Anchor(k, v, R) for k, v in cfg.get("views", {}).items() if not k.startswith("_")}
+        self.areas = {k: Anchor(k, v, R) for k, v in cfg.get("areas", {}).items() if not k.startswith("_")}
         self.searches = {k: SpriteDetector(v, R) for k, v in cfg["searches"].items() if not k.startswith("_")}
         self.route = [s for s in cfg["route"] if isinstance(s, dict) and "rula" in s]
         self.home_index = next((i for i, s in enumerate(self.route) if s.get("home")), len(self.route) - 1)
-        self.pos = start % len(self.route)
+        self.start = start  # None = 現在地を自動判定
+        self.pos = (start or 0) % len(self.route)
         self.log_dir = R(cfg.get("log_dir", "logs"))
         for sub in ("detections", "near_miss", "errors", "views"):
             os.makedirs(os.path.join(self.log_dir, sub), exist_ok=True)
         self.stop_file = R(cfg.get("stop_file", "STOP"))
+        self.pause_file = R(cfg.get("pause_file", "PAUSE"))
+        self.paused = False  # p キーで切り替え
         self.seq = None
         self.last_near_save = 0.0
         self.stats = dict(loops=0, rula=0, found=0, talks=0, battles=0, recoveries=0, start=time.time())
@@ -68,9 +96,24 @@ class Bot:
     # ---------------- 基本 ----------------
     def frame(self):
         self.seq, f = self.cap.read(after_seq=self.seq)
+        self.poll_controls()
+        if self.paused or os.path.exists(self.pause_file):
+            raise PauseRequested()
+        return f
+
+    def poll_controls(self, key=None):
+        """STOP ファイル、コンソールのキー（p/q）を確認する。key は cv2 ウィンドウで押されたキー。"""
         if os.path.exists(self.stop_file):
             raise StopRequested("STOP ファイルを検出")
-        return f
+        keys = [key] if key else []
+        while msvcrt and msvcrt.kbhit():
+            keys.append(msvcrt.getwch().lower())
+        for k in keys:
+            if k == "q":
+                raise StopRequested("q キー")
+            if k == "p":
+                self.paused = not self.paused
+                log.info("p キー: %s", "一時停止します" if self.paused else "再開します")
 
     def screen(self, frame):
         """いま見えている画面の種類。どのアンカーも無ければ None（演出中・暗転・結果画面など）。"""
@@ -132,8 +175,9 @@ class Bot:
         cv2.putText(img, line, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 255), 2)
         s = self.cfg.get("display_scale", 0.5)
         cv2.imshow("iruruka-bot", cv2.resize(img, None, fx=s, fy=s))
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            raise StopRequested("q キー")
+        k = cv2.waitKey(1) & 0xFF
+        if k != 255:
+            self.poll_controls(chr(k).lower())
 
     def save(self, sub, frame, dets=(), region=None, tag=""):
         name = time.strftime("%Y%m%d_%H%M%S") + (f"_{tag}" if tag else "") + ".png"
@@ -391,6 +435,49 @@ class Bot:
             time.sleep(ac.get("pause", 0.3))
         return "timeout"
 
+    # ---------------- 一時停止・現在地 ----------------
+    def pause_loop(self):
+        """一時停止中: 操作は一切せず、映像だけ見ながら再開（p / PAUSE 削除）か終了（q / STOP）を待つ。"""
+        self.hid.release_all()
+        log.info("一時停止中（iPad を触って大丈夫です）。再開: p キー or PAUSE ファイルを消す / 終了: q キー")
+        while self.paused or os.path.exists(self.pause_file):
+            self.seq, f = self.cap.read(after_seq=self.seq)
+            if self.show:
+                img = f.copy()
+                cv2.putText(img, "PAUSED  (p: resume / q: quit)", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 255), 4)
+                s = self.cfg.get("display_scale", 0.5)
+                cv2.imshow("iruruka-bot", cv2.resize(img, None, fx=s, fy=s))
+                k = cv2.waitKey(100) & 0xFF
+                self.poll_controls(chr(k).lower() if k != 255 else None)
+            else:
+                self.poll_controls()
+                time.sleep(0.1)
+        log.info("再開します")
+
+    def locate(self):
+        """今いる場所から次の行き先（route の番号）を決める。
+        地名ラベル（areas）で世界を判定 → その世界の地点の景色が合えば「その次」、合わなければ areas の next。"""
+        self.ensure_field()
+        f = self.wait_field_stable(3, text="LOCATE")
+        if f is None:
+            f = self.frame()
+        scores = {k: a.score(f) for k, a in self.areas.items()}
+        area = max(scores, key=scores.get) if scores else None
+        if area is None or scores[area] < self.areas[area].tpl.threshold:
+            self.save("errors", f, tag="locate")
+            raise StopRequested("現在地が分かりません（地名ラベルが読めない）。さいごのカギの世界か天空の世界のフィールドで開始してください")
+        for i, st in enumerate(self.route):
+            if st.get("area") != area:
+                continue
+            for key in ("view", "view_after"):
+                v = self.views.get(st.get(key) or "")
+                if v and v.check(f):
+                    log.info("現在地: %s（%s の景色）", st["name"], v.name)
+                    return (i + 1) % len(self.route)
+        nxt = self.cfg["areas"][area].get("next", 0) % len(self.route)
+        log.info("現在地: %s のどこか → 次は %s", area, self.route[nxt]["name"])
+        return nxt
+
     # ---------------- メインループ ----------------
     def run_step(self, step):
         f = self.rula(step)
@@ -421,21 +508,50 @@ class Bot:
 
     def run(self):
         max_battles = self.cfg.get("loop", {}).get("max_battles", 0)
-        log.info("開始（dry_run=%s）。最初の行き先: %s。停止は Ctrl+C / q キー / STOP ファイル",
-                 self.dry, self.route[self.pos]["name"])
+        for p in (self.stop_file, self.pause_file):  # 前回の残りは消しておく
+            if os.path.exists(p):
+                os.remove(p)
+        keep_pc_awake(True)
+        log.info("開始（dry_run=%s）。p = 一時停止／再開、q = 終了（コンソールかウィンドウで）", self.dry)
         steps = 0
+        errors = 0
+        need_locate = self.start is None
         try:
             while True:
                 if self.max_steps and steps >= self.max_steps:
                     raise StopRequested(f"{self.max_steps} 回ルーラしたので終了")
-                steps += 1
-                step = self.route[self.pos]
                 try:
+                    if need_locate:
+                        self.pos = self.locate()
+                        need_locate = False
+                    steps += 1
+                    step = self.route[self.pos]
                     went_battle = self.run_step(step)
+                    errors = 0
+                except PauseRequested:
+                    self.pause_loop()
+                    need_locate = True  # 止めている間に動かしたかもしれないので現在地を判定し直す
+                    continue
                 except StepTimeout as e:
                     f = self.frame()
                     log.warning("タイムアウト: %s（画面: %s）", e, self.save("errors", f, tag="timeout"))
-                    went_battle = False
+                    need_locate = True
+                    continue
+                except (StopRequested, KeyboardInterrupt):
+                    raise
+                except Exception:
+                    # 通信切れなど想定外のエラー: 記録して少し待ち、現在地からやり直す（連続 5 回で停止）
+                    errors += 1
+                    log.error("想定外のエラー（%d 回連続）:\n%s", errors, traceback.format_exc())
+                    if errors >= 5:
+                        raise StopRequested("エラーが続くので停止します（logs/bot.log を確認してください）")
+                    try:
+                        self.hid.release_all()
+                    except Exception:
+                        pass
+                    time.sleep(10)
+                    need_locate = True
+                    continue
                 if went_battle:
                     if max_battles and self.stats["battles"] >= max_battles:
                         raise StopRequested(f"戦闘回数 {max_battles} に到達")
@@ -450,6 +566,7 @@ class Bot:
         except (StopRequested, KeyboardInterrupt) as e:
             log.info("停止: %s", e or "Ctrl+C")
         finally:
+            keep_pc_awake(False)
             self.hid.release_all()
             self.log_stats()
             self.cap.close()
