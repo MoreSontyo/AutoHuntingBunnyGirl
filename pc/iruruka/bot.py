@@ -8,6 +8,7 @@
 バニーガールを見つけたら:
     スティックで近づく → 話しかけアイコンが出たらスティック中央をタップ
     → 会話（はい）→ 戦う → 結果 → 会話を送る → フィールドに戻ったら home の地点（さいごのカギ）へ
+    （"after_battle": "next" の地点では、戦ったあとも次の地点へ進む。死者の城 → 風の塔）
 
 画面は「アンカー（固定UIの部分画像）」で判定する:
     battle_command > yesno > message > rula_list > field の優先順。
@@ -36,7 +37,7 @@ from .capture import Capture
 from .config import resolve
 from .hid_client import HidClient
 from .items import ItemWatcher
-from .vision import Anchor, Confirmer, SpriteDetector, Tracker, draw_detections
+from .vision import Anchor, Confirmer, SpriteDetector, Tracker, bunny_color_ratio, crop, draw_detections
 
 log = logging.getLogger("bot")
 
@@ -339,8 +340,10 @@ class Bot:
                 log.warning("ルーラの一覧が開かない（%d 回目）", attempt + 1)
                 continue
             time.sleep(0.3)
-            self.hid.tap(*ui["rula_tabs"][tab])
-            time.sleep(ui.get("rula_tab_wait", 0.5))
+            # 天空の世界で開くと最初から「この世界で移動」が選ばれているので、this のときはタブを押さない
+            if tab != "this" or ui.get("rula_tap_this_tab", False):
+                self.hid.tap(*ui["rula_tabs"][tab])
+                time.sleep(ui.get("rula_tab_wait", 0.5))
             self.hid.tap(ui["rula_row_x"], row_y)
             time.sleep(ui.get("rula_row_wait", 0.5))
             self.hid.tap(ui["rula_decide_x"], row_y)
@@ -427,83 +430,176 @@ class Bot:
 
         - 地点ごとの設定（searches.<key>.approach）が共通の approach を上書きする。
         - via: [dx, dy] があると、まず「バニーの位置 + via」を目指し、そこに着いてからバニーへ向かう（障害物をよける寄り道）。
-        - 歩いても画面がほとんど動かない（引っかかった）ときは、detour の向き（left / right）へ横に一歩よけてから進み直す。
+        - 歩いても画面がほとんど動かない（引っかかった）ときは、detour の向き（left / right）へ斜めによけてから進み直す。
+        - run: true の地点では、まっすぐバニーへ向かう間はスティックを倒したまま走り、向きだけ直し続ける。
+          近づいた・引っかかった・見失った・話しかけアイコンが出た・画面が変わったら離して、小刻みな歩きに戻る。
         """
         ac = {**self.cfg["approach"], **self.cfg["searches"][key].get("approach", {})}
         px, py = ac["player_pos"]
         cx, cy = self.ui["stick_center"]
+        r = self.ui.get("stick_radius", 100)
         tracker = Tracker(ac.get("track_margin", 90), ac.get("track_min", 0.45))
         f = self.frame()
         tracker.init(f, target)
         det = self.searches[key]
+        # 追っているものが背景（階段や草）やプレイヤー自身にすり替わっていないかの確認用
+        def around(img):
+            # 追跡の枠は見つけたときの大きさのままなので、近づいて大きくなった姿も入るよう少し広めに見る
+            x, y, w, h = tracker._box()
+            return crop(img, (int(x - w * 0.3), int(y - h * 0.3), int(w * 1.6), int(h * 1.6)))[0]
+
+        ref_color = bunny_color_ratio(around(f))
+        color_min = max(ac.get("color_min", 0.06), ref_color * ac.get("color_keep", 0.3))
+        bad_color = 0
+
+        def looks_like_bunny(x, y):
+            if abs(x - px) < 40 and -60 < y - py < 70:
+                return False  # プレイヤー自身（赤いスカーフ）の上
+            return bunny_color_ratio(around(f)) >= color_min
         via = ac.get("via")
         via_left = ac.get("via_pulses", 8) if via else 0
-        stuck, prev, moves = 0, None, []
+        stuck, prev, moves, last_goal, detours = 0, None, [], "bunny", 0
         lost = 0
         # 止まっているときの画面の揺れ（溶岩や木の揺れ）を先に測り、それより十分大きく動いたら「歩けた」とみなす
         f2 = self.frame(); time.sleep(ac.get("pulse", 0.35) + ac.get("pause", 0.3))
         idle = self._motion(f2, self.frame(), ac)
         moved_min = max(idle * ac.get("stuck_ratio", 1.5), idle + ac.get("stuck_motion", 2.0))
         last_t = None
-        for n in range(ac.get("max_pulses", 30)):
-            f = self.frame()
-            s = self.screen(f)
-            if self.anchors["talk"].check(f):
-                log.info("話しかけアイコン → タップ（%d 歩目）画面の動き=%s（静止 %.1f）", n, moves, idle)
-                self.hid.tap(cx, cy)
-                self.stats["talks"] += 1
-                return "talk"
-            if s != "field":
-                log.info("接近中に画面が変化: %s", s)
-                return "interrupted"
-            box = tracker.update(f)
-            if box is None:
-                dets, _ = det.detect(f)
-                if dets:
-                    box = min(dets, key=lambda d: (d.x - tracker.x) ** 2 + (d.y - tracker.y) ** 2)
-                    tracker.init(f, box)
-                    box = (box.x, box.y)
-            if box is None:
-                lost += 1
-                if lost > ac.get("lost_pulses", 4):
-                    self.save("errors", f, tag="lost")
-                    return "lost"
-                tx, ty = tracker.x, tracker.y  # 最後に見えた方向へ進み続ける
-            else:
+        # 走っている間の状態: t0=走り始めた時刻, still=(時刻, x, y) バニーの位置が最後に変わった時
+        running, run_t0, run_still = False, 0.0, None
+
+        def stop_run():
+            nonlocal running
+            if running:
+                self.hid.release()
+                running = False
+                moves.append(f"r{time.monotonic() - run_t0:.1f}s")  # r=スティックを倒したまま走った秒数
+                time.sleep(0.1)
+
+        # 走ると 1 回のループが短いので、歩数ではなく時間で打ち切る
+        deadline = time.monotonic() + ac.get("max_time", ac.get("max_pulses", 30) * 0.7)
+        n = 0
+        try:
+            while time.monotonic() < deadline:
+                f = self.frame()
+                s = self.screen(f)
+                if self.anchors["talk"].check(f):
+                    stop_run()  # 倒したままだと中央をタップできない
+                    log.info("話しかけアイコン → タップ（%d 歩目）画面の動き=%s（静止 %.1f）", n, moves, idle)
+                    self.hid.tap(cx, cy)
+                    self.stats["talks"] += 1
+                    return "talk"
+                if s != "field":
+                    stop_run()
+                    log.info("接近中に画面が変化: %s", s)
+                    return "interrupted"
+                box = tracker.update(f)
+                if box is not None and not looks_like_bunny(*box):
+                    bad_color += 1
+                    if bad_color >= 2:
+                        log.info("追っているものがバニーに見えない（色 %.2f < %.2f）→ 探し直す（%d 歩目）",
+                                 bunny_color_ratio(around(f)), color_min, n)
+                        box, bad_color = None, 0
+                else:
+                    bad_color = 0
+                if box is None:
+                    stop_run()
+                    # 見失ったら、カメラが回っていても見つかるように 3D 画面全体から探し直す
+                    wide = ac.get("redetect_region", [700, 64, 520, 430])
+                    dets, best = det.detect(f, region=wide)
+                    if dets:
+                        d0 = max(dets, key=lambda d: d.score)
+                        log.info("見失ったので探し直した → (%.0f,%.0f) score=%.2f（%d 歩目）", d0.x, d0.y, d0.score, n)
+                        tracker.init(f, d0)
+                        box = (d0.x, d0.y)
+                    else:
+                        # 近づいて大きく見えているとテンプレート（遠くの姿）では見つからないので、最後に追っていた姿で探す
+                        hit, best2 = tracker.search(f, wide, ac.get("retrack_min", 0.55))
+                        best = max(best, best2)
+                        if hit and not looks_like_bunny(hit[0], hit[1]):
+                            hit = None  # 見た目は似ていても色が違う（背景）ものは採らない
+                        if hit:
+                            log.info("見失ったので追っていた姿で探し直した → (%.0f,%.0f) score=%.2f（%d 歩目）", *hit, n)
+                            box = hit[:2]
+                if box is None:
+                    # 見えないまま歩くと、回ったカメラの上で見当違いの方向へ進んでしまうので、止まって待つ
+                    lost += 1
+                    log.info("バニーを見失った（%d 回目, best=%.2f）止まって探す", lost, best)
+                    if lost > ac.get("lost_pulses", 4):
+                        self.save("errors", f, tag=f"lost_{key}")
+                        log.warning("接近をあきらめた（見失った）画面の動き=%s（静止 %.1f）", moves, idle)
+                        return "lost"
+                    prev, last_t = None, None
+                    time.sleep(ac.get("pause", 0.3))
+                    continue
                 lost = 0
                 tx, ty = box
-            # 引っかかり判定: 前回の一歩で、画面もバニーの位置もほとんど動かなかった
-            if prev is not None:
-                mv = self._motion(prev, f, ac)
-                moves.append(round(mv, 1))
-                far = math.hypot(tx - px, ty - py) > ac.get("near_dist", 90)  # 近くは歩幅が小さいので判定しない
-                still = last_t is not None and box is not None and                     math.hypot(tx - last_t[0], ty - last_t[1]) < ac.get("stuck_px", 4)
-                stuck = stuck + 1 if far and still and mv < moved_min else 0
-            last_t = (tx, ty) if box is not None else None
-            vx, vy = tx - px, ty - py
-            goal = "bunny"
-            if via_left > 0:
-                gx, gy = tx + via[0] - px, ty + via[1] - py
-                if math.hypot(gx, gy) > ac.get("via_radius", 40):
-                    vx, vy, goal = gx, gy, "via"
-                    via_left -= 1
-                else:
-                    log.info("寄り道の目印に着いた（%d 歩目）→ バニーへ", n)
-                    via_left = 0
-            if stuck >= ac.get("stuck_pulses", 2):
-                side = 1 if ac.get("detour", "left") == "left" else -1
-                log.info("引っかかったので%sへよける（%d 歩目）", "左" if side > 0 else "右", n)
-                # 進む向きを detour_angle 度だけ横へずらす（90 度だと後ろに下がりがちなので、前へ進みつつ回り込む）
-                a = math.radians(ac.get("detour_angle", 60)) * side
-                vx, vy, goal = vx * math.cos(a) + vy * math.sin(a), -vx * math.sin(a) + vy * math.cos(a), "detour"
-                stuck = 0
-            self._show(f, text=f"APPROACH[{goal}] -> ({tx:.0f},{ty:.0f})")
-            d = math.hypot(tx - px, ty - py)
-            pulse = ac.get("pulse", 0.35) if d > ac.get("near_dist", 90) else ac.get("pulse_near", 0.15)
-            prev = f
-            self._stick(vx, vy, pulse)
-            time.sleep(ac.get("pause", 0.3))
-        log.warning("接近できなかった（%d 歩）画面の動き=%s（静止 %.1f）", n + 1, moves, idle)
+                d = math.hypot(tx - px, ty - py)
+                far = d > ac.get("near_dist", 90)  # 近くは歩幅が小さいので引っかかり判定をしない
+                # 引っかかり判定（小刻みに歩いたとき）: 前回の一歩で、画面もバニーの位置もほとんど動かなかった
+                if prev is not None:
+                    mv = self._motion(prev, f, ac)
+                    moves.append(f"{last_goal[0]}{mv:.0f}")  # b=バニーへ v=寄り道 d=よける ＋画面の動き
+                    still = last_t is not None and math.hypot(tx - last_t[0], ty - last_t[1]) < ac.get("stuck_px", 4)
+                    stuck = stuck + 1 if far and still and mv < moved_min else 0
+                last_t = (tx, ty)
+                vx, vy = tx - px, ty - py
+                goal = "bunny"
+                if via_left > 0:
+                    gx, gy = tx + via[0] - px, ty + via[1] - py
+                    if math.hypot(gx, gy) <= ac.get("via_radius", 40):
+                        log.info("寄り道の目印に着いた（%d 歩目）→ バニーへ", n)
+                        via_left = 0
+                    elif "via_until_dx" in ac and tx - px >= ac["via_until_dx"]:
+                        # バニーがプレイヤーより右に見えたら、障害物の左側に回り込めている
+                        log.info("回り込めた（バニーが右に見えた, %d 歩目）→ バニーへ", n)
+                        via_left = 0
+                    else:
+                        vx, vy, goal = gx, gy, "via"
+                        via_left -= 1
+                if stuck >= ac.get("stuck_pulses", 2):
+                    side = 1 if ac.get("detour", "left") == "left" else -1
+                    if ac.get("detour_alternate", True) and detours % 2 == 1:
+                        side = -side  # 同じ側へよけ続けても抜けられないことがあるので、左右交互に試す
+                    detours += 1
+                    log.info("引っかかったので%sへよける（%d 歩目）", "左" if side > 0 else "右", n)
+                    # 進む向きを detour_angle 度だけ横へずらす（90 度だと後ろに下がりがちなので、前へ進みつつ回り込む）
+                    a = math.radians(ac.get("detour_angle", 60)) * side
+                    vx, vy, goal = vx * math.cos(a) + vy * math.sin(a), -vx * math.sin(a) + vy * math.cos(a), "detour"
+                    stuck = 0
+                self._show(f, text=f"APPROACH[{'run' if running else goal}] -> ({tx:.0f},{ty:.0f})")
+
+                # --- 走る: まっすぐバニーへ向かい、まだ遠いあいだはスティックを離さない ---
+                if ac.get("run") and goal == "bunny" and d > ac.get("run_min_dist", ac.get("near_dist", 90)):
+                    now = time.monotonic()
+                    vd = math.hypot(vx, vy) or 1.0
+                    if not running:
+                        self.hid.press_at(cx, cy)
+                        running, run_t0, run_still = True, now, (now, tx, ty)
+                    self.hid.move_held(cx + vx / vd * r, cy + vy / vd * r)  # 向きだけ直す
+                    if math.hypot(tx - run_still[1], ty - run_still[2]) >= ac.get("stuck_px", 4):
+                        run_still = (now, tx, ty)
+                    elif now - run_still[0] > ac.get("run_stuck_time", 0.8):
+                        # 倒したままなのにバニーの位置が変わらない → 引っかかった。離して横へよける
+                        stop_run()
+                        log.info("走っていて引っかかった（%d 歩目）", n)
+                        stuck = ac.get("stuck_pulses", 2)
+                    prev, last_goal = None, "bunny"  # 走っている間は小刻み用の判定をしない（歩数にも数えない）
+                    time.sleep(ac.get("run_step", 0.1))
+                    continue
+
+                # --- 歩く: 小刻みに倒しては離す（寄り道・よける・近く） ---
+                stop_run()
+                n += 1
+                pulse = ac.get("pulse", 0.35) if far else ac.get("pulse_near", 0.15)
+                if goal != "bunny":  # 横向きに歩くとカメラが回り込むので、小刻みにして見失わないようにする
+                    pulse = min(pulse, ac.get("side_pulse", 0.2))
+                prev, last_goal = f, goal
+                self._stick(vx, vy, pulse)
+                time.sleep(ac.get("pause", 0.3))
+        finally:
+            stop_run()
+        log.warning("接近できなかった（%d 歩）画面の動き=%s（静止 %.1f）", n, moves, idle)
         self.save("errors", self.frame(), tag=f"approach_timeout_{key}")
         return "timeout"
 
@@ -636,7 +732,10 @@ class Bot:
                 if went_battle:
                     if max_battles and self.stats["battles"] >= max_battles:
                         raise StopRequested(f"戦闘回数 {max_battles} に到達")
-                    self.pos = self.home_index  # 次は home（さいごのカギの世界）へ
+                    if self.route[self.pos].get("after_battle", "home") == "next":
+                        self.pos += 1  # この地点は戦ったあとも次の地点（死者の城 → 風の塔）へ進む
+                    else:
+                        self.pos = self.home_index  # 次は home（さいごのカギの世界）へ
                 else:
                     self.pos += 1
                 self.pos %= len(self.route)

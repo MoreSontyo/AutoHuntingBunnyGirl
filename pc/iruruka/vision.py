@@ -61,6 +61,16 @@ def crop(frame, region, margin=0):
     return frame[y0:y1, x0:x1], (x0, y0)
 
 
+def bunny_color_ratio(img):
+    """バニーガールらしい色（金髪の黄・服の赤）の画素の割合。階段の灰色・草木の緑・空の青はほぼ 0。
+    追っているものが背景にすり替わっていないかの確認に使う。"""
+    if img is None or img.size == 0:
+        return 0.0
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    return float((((h <= 28) | (h >= 165)) & (s >= 90) & (v >= 90)).mean())
+
+
 class Anchor:
     """「この画面にいる」と分かる固定UIの部分画像。決まった位置周辺だけを探すので速くて誤検出が少ない。"""
 
@@ -132,10 +142,12 @@ class SpriteDetector:
             self.color = (np.array(cc["hsv_lower"], np.uint8), np.array(cc["hsv_upper"], np.uint8),
                           float(cc.get("min_ratio", 0.05)))
 
-    def detect(self, frame):
-        """(detections, best_score) を返す。best_score は閾値未満も含めた最高スコア（調整用）。"""
-        if self.region:
-            roi, (ox, oy) = crop(frame, self.region)
+    def detect(self, frame, region=None):
+        """(detections, best_score) を返す。best_score は閾値未満も含めた最高スコア（調整用）。
+        region を渡すと、設定の探索範囲の代わりにその範囲を探す（見失ったときの探し直し用）。"""
+        region = region or self.region
+        if region:
+            roi, (ox, oy) = crop(frame, region)
         else:
             roi, ox, oy = frame, 0, 0
         small = roi if self.scale == 1.0 else cv2.resize(
@@ -206,6 +218,28 @@ class Tracker:
         self.x, self.y = ox + mx + self.w / 2, oy + my + self.h / 2
         self.tpl = crop(frame, self._box())[0].copy()
         return self.x, self.y
+
+    def search(self, frame, region, min_score=0.55, scales=(0.8, 1.0, 1.25, 1.5)):
+        """見失ったとき、最後に追っていた見た目（近づいて大きくなった姿）で広い範囲を探し直す。
+        近いと大きく、カメラが回ると少し小さく見えるので、何通りかの大きさで探す。
+        見つかれば位置を更新して (x, y, score)、なければ (None, best) を返す。"""
+        if self.tpl is None or self.tpl.size == 0:
+            return None, 0.0
+        roi, (ox, oy) = crop(frame, region)
+        best, hit = 0.0, None
+        for sc in scales:
+            t = cv2.resize(self.tpl, None, fx=sc, fy=sc, interpolation=cv2.INTER_LINEAR)
+            if roi.shape[0] < t.shape[0] or roi.shape[1] < t.shape[1] or t.shape[0] < 8 or t.shape[1] < 8:
+                continue
+            res = cv2.matchTemplate(roi, t, cv2.TM_CCOEFF_NORMED)
+            _, s, _, (mx, my) = cv2.minMaxLoc(res)
+            if s > best:
+                best, hit = s, (ox + mx + t.shape[1] / 2, oy + my + t.shape[0] / 2, t.shape[1], t.shape[0])
+        if hit is None or best < min_score:
+            return None, best
+        self.x, self.y, self.w, self.h = hit[0], hit[1], int(hit[2]), int(hit[3])
+        self.tpl = crop(frame, self._box())[0].copy()
+        return (self.x, self.y, best), best
 
 
 class Confirmer:
