@@ -1,0 +1,14 @@
+[Unit]
+Description=iRuruka USB HID gadget + server
+After=network-online.target sys-kernel-config.mount
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/opt/iruruka/setup_gadget.sh both
+ExecStart=/usr/bin/python3 /opt/iruruka/hid_server.py --port 5555 --rel /dev/hidg0 --abs /dev/hidg1
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

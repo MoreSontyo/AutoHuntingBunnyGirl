@@ -1,0 +1,99 @@
+{
+  "_説明": "座標はすべてキャプチャ映像のピクセル座標（grab_tool で確認）。0 や [0,0] の箇所は自分の環境で埋める。",
+
+  "capture": {
+    "device": 0,
+    "backend": "dshow",
+    "fourcc": "MJPG",
+    "width": 1920,
+    "height": 1080,
+    "fps": 30
+  },
+
+  "hid": {
+    "host": "raspberrypi.local",
+    "port": 5555,
+    "mode": "abs",
+    "screen_rect": [240, 0, 1440, 1080],
+    "rel_gain": [1.0, 1.0],
+    "home_counts": 4000,
+    "rel_step": 6,
+    "rel_interval": 0.006,
+    "tap_hold": 0.07
+  },
+
+  "display_scale": 0.5,
+  "log_dir": "logs",
+  "stop_file": "STOP",
+  "field_check_timeout": 3,
+
+  "anchors": {
+    "_説明": "その画面でだけ必ず出る固定UIを切り出す。region はその UI が出る位置（grab_tool の c で表示される値）",
+    "field":          { "template": "templates/anchor_field.png",   "region": [0, 0, 100, 100], "threshold": 0.85 },
+    "menu":           { "template": "templates/anchor_menu.png",    "region": [0, 0, 100, 100], "threshold": 0.85 },
+    "rula_list":      { "template": "templates/anchor_rula.png",    "region": [0, 0, 100, 100], "threshold": 0.85 },
+    "battle_command": { "template": "templates/anchor_battle.png",  "region": [0, 0, 100, 100], "threshold": 0.85 }
+  },
+
+  "rula_sequence": [
+    { "_note": "メニューを開く",           "tap": [0, 0], "wait": "menu",      "timeout": 5 },
+    { "_note": "じゅもん/どうぐ等→ルーラ", "tap": [0, 0], "wait": "rula_list", "timeout": 5 },
+    { "_note": "行き先（世界）",           "tap": [0, 0], "sleep": 0.6 },
+    { "_note": "行き先（場所）",           "tap": [0, 0], "sleep": 0.6 },
+    { "_note": "到着してフィールドに戻る", "wait": "field", "timeout": 25, "settle": 1.5 }
+  ],
+
+  "search": {
+    "_説明": "region はモンスターが映る範囲（ボタン類などのUIを除く）。templates は bunny_*.png をまとめて読む",
+    "region": [240, 120, 1440, 840],
+    "scale": 0.5,
+    "templates": [ { "path": "templates/bunny_*.png", "threshold": 0.78 } ],
+    "color_check": null,
+    "nms_dist": 40,
+    "duration": 3.0,
+    "confirm_frames": 3,
+    "confirm_window": 6,
+    "near_miss_margin": 0.08
+  },
+
+  "approach": {
+    "player_pos": [960, 600],
+    "stick_center": [500, 800],
+    "stick_radius": 120,
+    "steer_interval": 0.08,
+    "lost_frames": 10,
+    "encounter_wait": 12,
+    "timeout": 20
+  },
+
+  "battle": {
+    "command_actions": [
+      { "_note": "例: たたかう（作戦で自動）", "tap": [0, 0], "sleep": 0.5 }
+    ],
+    "advance_tap": [960, 900],
+    "advance_interval": 0.6,
+    "timeout": 240,
+    "enemy_check": {
+      "enabled": false,
+      "_説明": "戦闘画面の敵がバニーガールか確認し、違えば flee_actions で逃げる",
+      "region": [240, 100, 1440, 500],
+      "scale": 0.5,
+      "templates": [ { "path": "templates/enemy_bunny_*.png", "threshold": 0.8 } ]
+    },
+    "flee_actions": [
+      { "_note": "にげる", "tap": [0, 0], "sleep": 1.0 }
+    ]
+  },
+
+  "recovery": {
+    "_説明": "想定外の画面からフィールドへ戻すための操作（例: 閉じる/戻るボタンを数回）",
+    "actions": [
+      { "tap": [0, 0], "sleep": 1.0 },
+      { "tap": [0, 0], "sleep": 1.0 }
+    ],
+    "wait": 8,
+    "max_attempts": 3
+  },
+
+  "loop": { "max_battles": 0 }
+}
