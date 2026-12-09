@@ -196,17 +196,31 @@ class Tracker:
         self.min_score = min_score
         self.tpl = None
         self.x = self.y = 0.0
+        self.lost = False   # すり替わりに気づいて手放した状態（探し直して見つかるまで update しない）
+        self.good = None    # 最後に「バニーらしい」と確かめた見た目 (tpl, w, h)
 
     def init(self, frame, det):
         self.w, self.h = int(det.w), int(det.h)
         self.x, self.y = float(det.x), float(det.y)
         self.tpl = crop(frame, self._box())[0].copy()
+        self.lost = False
+        self.good = (self.tpl.copy(), self.w, self.h)
+
+    def mark_good(self):
+        """いま追っている見た目は本物だった、と覚えておく。"""
+        self.good = (self.tpl.copy(), self.w, self.h)
+
+    def revert(self):
+        """背景にすり替わっていた → 最後に本物だった見た目に戻し、探し直すまで追わない。"""
+        if self.good is not None:
+            self.tpl, self.w, self.h = self.good[0].copy(), self.good[1], self.good[2]
+        self.lost = True
 
     def _box(self):
         return (int(self.x - self.w / 2), int(self.y - self.h / 2), self.w, self.h)
 
     def update(self, frame):
-        if self.tpl is None or self.tpl.size == 0:
+        if self.lost or self.tpl is None or self.tpl.size == 0:
             return None
         roi, (ox, oy) = crop(frame, self._box(), self.margin)
         if roi.shape[0] < self.tpl.shape[0] or roi.shape[1] < self.tpl.shape[1]:
@@ -239,6 +253,7 @@ class Tracker:
             return None, best
         self.x, self.y, self.w, self.h = hit[0], hit[1], int(hit[2]), int(hit[3])
         self.tpl = crop(frame, self._box())[0].copy()
+        self.lost = False
         return (self.x, self.y, best), best
 
 

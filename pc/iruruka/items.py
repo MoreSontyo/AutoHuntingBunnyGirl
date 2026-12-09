@@ -24,7 +24,9 @@ import numpy as np
 log = logging.getLogger("items")
 
 OCR_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ocr.ps1")
-ITEM_RE = re.compile(r"(?:は)?([^は「」、。!！]+?の証)を手に入れた")
+ITEM_RE = re.compile(r"(?:は)?([^は「」、。!！]+?の証)を?手に入?れ")
+# 文字認識でよくある読み違い（入→人 など）。照合の前にだけ直す
+_OCR_FIX = str.maketrans({"人": "入", "註": "証", "詛": "証"})
 
 # OCR の読み違いを吸収するための正規化（小さいカナ・長音の揺れ）
 _NORM = str.maketrans({"ャ": "ヤ", "ュ": "ユ", "ョ": "ヨ", "ッ": "ツ", "ァ": "ア", "ィ": "イ", "ゥ": "ウ",
@@ -121,15 +123,32 @@ class ItemWatcher:
         x, y, w, h = self.region
         return frame[y:y + h, x:x + w]
 
+    def gray(self, frame):
+        return cv2.cvtColor(self.crop(frame), cv2.COLOR_BGR2GRAY).astype(np.int16)
+
     def is_new(self, frame):
         """前回読んだメッセージと違う内容か。"""
-        c = cv2.cvtColor(self.crop(frame), cv2.COLOR_BGR2GRAY)
-        return self.last_crop is None or float(np.abs(c.astype(np.int16) - self.last_crop).mean()) > 6
+        return self.last_crop is None or float(np.abs(self.gray(frame) - self.last_crop).mean()) > 6
+
+    def settled(self, grab, timeout=1.5, poll=0.12, still=1.0):
+        """メッセージは 1 文字ずつ出るので、メッセージ欄の変化が止まるまで待ってからの画面を返す。
+        途中の文字を読むと「証」を取り逃がし、しかも同じメッセージを読み済み扱いにしてしまうため。"""
+        f = grab()
+        prev = self.gray(f)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            time.sleep(poll)
+            f = grab()
+            cur = self.gray(f)
+            if float(np.abs(cur - prev).mean()) < still:
+                return f
+            prev = cur
+        return f
 
     def read(self, frame):
         """メッセージ欄を読む。証を手に入れていたらアイテム名を返す。"""
         c = self.crop(frame)
-        self.last_crop = cv2.cvtColor(c, cv2.COLOR_BGR2GRAY).astype(np.int16)
+        self.last_crop = self.gray(frame)
         cv2.imwrite(self.tmp, cv2.resize(c, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC))
         try:
             text = "".join(ocr_images([self.tmp]))
@@ -137,10 +156,17 @@ class ItemWatcher:
             log.warning("文字の読み取りに失敗: %s", e)
             return None
         log.debug("メッセージ: %s", text)
-        m = ITEM_RE.search(text)
-        if not m:
+        fixed = text.translate(_OCR_FIX)
+        m = ITEM_RE.search(fixed)
+        if m:
+            item = m.group(1)
+        elif norm(self.target)[:-2] in norm(fixed) and ("手に" in fixed or "入れ" in fixed):
+            item = self.target  # 「の証」が崩れて読めても、目当てのアイテム名と「手に入れ」があれば数える
+        else:
+            if "手に入" in fixed or "の証" in fixed:
+                log.warning("証らしいメッセージを読めなかった: %s", text)
+                self.save_image(c, "unread")
             return None
-        item = m.group(1)
         self.record(item, frame, text)
         return item
 
@@ -155,8 +181,7 @@ class ItemWatcher:
         self.session[key] = self.session.get(key, 0) + 1
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump(self.counts, f, ensure_ascii=False, indent=2)
-        tag = time.strftime("%Y%m%d_%H%M%S")
-        cv2.imwrite(os.path.join(self.save_dir, f"{tag}_{key}.png"), self.crop(frame))
+        self.save_image(self.crop(frame), key)
         total, now = self.counts[key], self.session[key]
         log.info("入手: %s（ボットで累計 %d 個 / 今回 %d 個）  [%s]", key, total, now, text)
         is_target = n == norm(self.target)
@@ -172,6 +197,13 @@ class ItemWatcher:
                 line = f"★ {key} を手に入れた！  累計 {total} 個（今回 {now} 個）"
             print(f"{self.color}{line}\033[0m", file=sys.stderr, flush=True)
             log.info(line)
+
+    def save_image(self, img, name):
+        # cv2.imwrite は日本語のファイル名を保存できない（黙って失敗する）ので、エンコードしてから書く
+        path = os.path.join(self.save_dir, f"{time.strftime('%Y%m%d_%H%M%S')}_{name}.png")
+        ok, buf = cv2.imencode(".png", img)
+        if ok:
+            buf.tofile(path)
 
     @property
     def goal_reached(self):

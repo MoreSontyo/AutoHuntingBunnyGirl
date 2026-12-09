@@ -26,10 +26,13 @@ def main():
     cfg = load_config(a.config)
     log_dir = resolve(cfg, cfg.get("log_dir", "logs"))
     os.makedirs(log_dir, exist_ok=True)
+    # 画面には INFO 以上、bot.log には読み取ったメッセージなどの DEBUG も残す
+    console = logging.StreamHandler()
+    console.setLevel(logging.INFO)
     logging.basicConfig(
-        level=logging.INFO,
+        level=logging.DEBUG,
         format="%(asctime)s %(levelname)s %(message)s",
-        handlers=[logging.StreamHandler(), logging.FileHandler(os.path.join(log_dir, "bot.log"), encoding="utf-8")],
+        handlers=[console, logging.FileHandler(os.path.join(log_dir, "bot.log"), encoding="utf-8")],
     )
     Bot(cfg, dry_run=a.dry_run, show=a.show, start=a.start,
         max_steps=a.max_steps, shots=a.shots).run()

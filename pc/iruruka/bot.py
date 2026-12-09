@@ -298,10 +298,9 @@ class Bot:
                 self.hid.tap(*ui["yes"])
             elif s == "message":
                 if self.items and self.items.is_new(f):
-                    # 文字が 1 文字ずつ出る途中を読まないよう、少し待って変化が止まってから読む
-                    time.sleep(0.25)
-                    f2 = self.frame()
-                    if self.screen(f2) == "message":
+                    # 文字が 1 文字ずつ出る途中を読まないよう、メッセージ欄の変化が止まってから読む
+                    f2 = self.items.settled(self.frame)
+                    if self.screen(f2) == "message" and self.items.is_new(f2):
                         self.items.read(f2)
                 self.hid.tap(*ui["advance_tap"])
             elif s == "rula_list":
@@ -508,9 +507,14 @@ class Bot:
                     if bad_color >= 2:
                         log.info("追っているものがバニーに見えない（色 %.2f < %.2f）→ 探し直す（%d 歩目）",
                                  bunny_color_ratio(around(f)), color_min, n)
+                        # すり替わった見た目のまま追い続けないよう、最後に本物だった見た目に戻して手放す
+                        tracker.revert()
                         box, bad_color = None, 0
-                else:
+                    else:
+                        box = None  # 1 回目は様子見（その場で止まって次の画面を待つ）
+                elif box is not None:
                     bad_color = 0
+                    tracker.mark_good()
                 if box is None:
                     stop_run()
                     # 見失ったら、カメラが回っていても見つかるように 3D 画面全体から探し直す
@@ -527,6 +531,7 @@ class Bot:
                         best = max(best, best2)
                         if hit and not looks_like_bunny(hit[0], hit[1]):
                             hit = None  # 見た目は似ていても色が違う（背景）ものは採らない
+                            tracker.revert()
                         if hit:
                             log.info("見失ったので追っていた姿で探し直した → (%.0f,%.0f) score=%.2f（%d 歩目）", *hit, n)
                             box = hit[:2]

@@ -106,7 +106,7 @@
       "duration": 1.5, "confirm_frames": 2, "confirm_window": 4, "near_miss_margin": 0.15,
       "approach": {
         "_説明": "階段の左下の角に引っかかるので、まずバニーの左下（via）へ寄り道してから向かう",
-        "via": [-100, 50], "via_radius": 50, "via_pulses": 12, "via_until_dx": 0, "max_pulses": 50,
+        "via": [-100, 50], "via_radius": 50, "via_pulses": 12, "via_until_dx": 40, "max_pulses": 50,
         "track_margin": 160, "pulse": 0.5, "pause": 0.2,
         "run": true
       }
