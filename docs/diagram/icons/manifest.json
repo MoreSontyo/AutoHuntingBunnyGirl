@@ -1,0 +1,70 @@
+{
+  "apple": {
+    "source": "svgl",
+    "url": "https://svgl.app/library/apple.svg",
+    "file": "apple.svg",
+    "bytes": 678,
+    "dark_file": "apple_dark.svg",
+    "dark_url": "https://svgl.app/library/apple_dark.svg"
+  },
+  "raspberrypi": {
+    "source": "devicon",
+    "url": "https://raw.githubusercontent.com/devicons/devicon/master/icons/raspberrypi/raspberrypi-original.svg",
+    "file": "raspberrypi.svg",
+    "bytes": 5145
+  },
+  "python": {
+    "source": "svgl",
+    "url": "https://svgl.app/library/python.svg",
+    "file": "python.svg",
+    "bytes": 1126
+  },
+  "opencv": {
+    "source": "devicon",
+    "url": "https://raw.githubusercontent.com/devicons/devicon/master/icons/opencv/opencv-original.svg",
+    "file": "opencv.svg",
+    "bytes": 1238
+  },
+  "windows": {
+    "source": "devicon",
+    "url": "https://raw.githubusercontent.com/devicons/devicon/master/icons/windows11/windows11-original.svg",
+    "file": "windows.svg",
+    "bytes": 214
+  },
+  "hub": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/usb.svg",
+    "file": "hub.svg",
+    "bytes": 511
+  },
+  "capture": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/video.svg",
+    "file": "capture.svg",
+    "bytes": 423
+  },
+  "charger": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/plug-zap.svg",
+    "file": "charger.svg",
+    "bytes": 489
+  },
+  "lan": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/network.svg",
+    "file": "lan.svg",
+    "bytes": 520
+  },
+  "ocr": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/scan-text.svg",
+    "file": "ocr.svg",
+    "bytes": 512
+  },
+  "templates": {
+    "source": "lucide",
+    "url": "https://cdn.jsdelivr.net/npm/lucide-static/icons/images.svg",
+    "file": "templates.svg",
+    "bytes": 519
+  }
+}
