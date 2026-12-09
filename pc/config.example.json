@@ -80,7 +80,7 @@
 
   "route": [
     "rula: [タブ, 行の y]。タブは this=この世界で移動 / other=異世界に移動。行は 326 から 54 ずつ下がる",
-    { "name": "てんくうのカギの世界", "rula": ["other", 542], "area": "tenkuu", "view": "tenkuu" },
+    { "name": "てんくうのカギの世界", "rula": ["other", 542], "skip_tab": true, "area": "tenkuu", "view": "tenkuu" },
     { "name": "死者の城", "rula": ["this", 704], "area": "tenkuu", "view": "shisha",
       "actions": [ { "_note": "左を向く。カメラ操作は反転なので右へドラッグ。景色が shisha_left に合うまで少しずつ回す",
                      "turn": { "view": "shisha_left", "dx": 60, "hold": 0.06, "max_steps": 20 } } ],

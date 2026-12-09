@@ -348,8 +348,9 @@ class Bot:
                 log.warning("ルーラの一覧が開かない（%d 回目）", attempt + 1)
                 continue
             time.sleep(0.3)
-            # 天空の世界で開くと最初から「この世界で移動」が選ばれているので、this のときはタブを押さない
-            if tab != "this" or ui.get("rula_tap_this_tab", False):
+            # 一覧は開いた時点で行き先の行が押せることがある（天空の世界では「この世界で移動」、
+            # さいごのカギの世界では「異世界に移動」が最初から選ばれている）。そのときはタブを押さない
+            if not step.get("skip_tab", tab == "this"):
                 self.hid.tap(*ui["rula_tabs"][tab])
                 time.sleep(ui.get("rula_tab_wait", 0.5))
             self.hid.tap(ui["rula_row_x"], row_y)
