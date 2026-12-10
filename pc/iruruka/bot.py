@@ -68,7 +68,7 @@ def keep_pc_awake(on=True):
 
 
 class Bot:
-    def __init__(self, cfg, dry_run=False, show=False, start=None, max_steps=0, shots=False):
+    def __init__(self, cfg, dry_run=False, show=False, start=None, max_steps=0, shots=False, dash=None):
         self.cfg = cfg
         self.max_steps = max_steps
         self.shots = shots
@@ -96,13 +96,28 @@ class Bot:
         self.paused = False  # p キーで切り替え
         self.seq = None
         self.last_near_save = 0.0
-        self.stats = dict(loops=0, rula=0, found=0, other_npc=0, talks=0, battles=0, recoveries=0, start=time.time(), paused=0.0)
+        self.stats = dict(loops=0, rula=0, found=0, other_npc=0, talks=0, battles=0, approach_fail=0, recoveries=0,
+                          start=time.time(), paused=0.0)
         # 目標達成までの計測用に、これまでの実行の合計を logs/progress.json に残す（止めても続きから足す）
         self.progress_path = os.path.join(self.log_dir, "progress.json")
         self.progress_base = {}
         if os.path.exists(self.progress_path):
             with open(self.progress_path, encoding="utf-8") as f:
                 self.progress_base = json.load(f)
+        # ターミナルの表示（run.py から渡す。検証用スクリプトなどでは None）
+        self.dash = dash
+        if dash:
+            dash.bot = self
+            if self.items:
+                self.items.on_event = dash.event
+
+    def _state(self, text):
+        if self.dash:
+            self.dash.set_state(text)
+
+    def _event(self, text, color=None):
+        if self.dash:
+            self.dash.event(text, color)
 
     # ---------------- 基本 ----------------
     def frame(self):
@@ -545,6 +560,7 @@ class Bot:
                 p = self.save("detections", f, dets, det.region, f"{key}_{dets[0].score:.2f}")
                 log.info("バニーガール発見 @%s score=%.3f pos=(%.0f,%.0f) -> %s",
                          step["name"], dets[0].score, dets[0].x, dets[0].y, p)
+                self._event(f"バニー発見 @{step['name']}")
                 return dets[0]
         # 閾値には届かないが惜しい画面は保存（テンプレート追加・閾値調整用）
         near = sc.get("near_miss_margin", 0.15)
@@ -553,6 +569,7 @@ class Bot:
             self.stats["other_npc"] += 1
             log.info("%s: バニーと同じ形の別の人がいる（赤い服 %.2f < %.2f, (%.0f,%.0f) score=%.2f, %d フレーム）→ 話しかけない",
                      step["name"], r, red_min, d.x, d.y, d.score, len(rejected))
+            self._event(f"{step['name']}: 学者がいたので見送り")
             if time.time() - self.last_near_save > 10:
                 self.last_near_save = time.time()
                 self.save("other_npc", f, [d], det.region, f"{key}_{r:.2f}")
@@ -876,6 +893,7 @@ class Bot:
         """一時停止中: 操作は一切せず、映像だけ見ながら再開（p / PAUSE 削除）か終了（q / STOP）を待つ。"""
         self.hid.release_all()
         log.info("一時停止中（iPad を触って大丈夫です）。再開: p キー or PAUSE ファイルを消す / 終了: q キー")
+        self._state("一時停止中（iPad を触って大丈夫です。p で再開）")
         t0 = time.time()
         try:
             while self.paused or os.path.exists(self.pause_file):
@@ -893,6 +911,7 @@ class Bot:
         finally:
             self.stats["paused"] += time.time() - t0  # 計測（周回時間）から除く
         log.info("再開します")
+        self._state("再開")
 
     def locate(self):
         """今いる場所から次の行き先（route の番号）を決める。
@@ -920,6 +939,7 @@ class Bot:
 
     # ---------------- メインループ ----------------
     def run_step(self, step):
+        self._state(f"動作中（{step['name']} へ）")
         f = self.rula(step)
         if self.shots:
             self.save("views", f, tag=f"arrive{self.pos}")
@@ -938,8 +958,11 @@ class Bot:
         target = self.search(step)
         if target is None:
             return False
+        self._state(f"動作中（{step['name']} でバニーへ接近）")
         res = self.approach_and_talk(target, step["search"])
         log.info("接近結果: %s", res)
+        if res in ("lost", "timeout"):
+            self.stats["approach_fail"] += 1
         if res in ("talk", "interrupted"):
             fought = self.resolve_to_field(text="TALK/BATTLE", expect_battle=True)
             log.info("会話・戦闘終了（戦闘あり=%s）", fought)
@@ -969,6 +992,8 @@ class Bot:
                     gained_before = self.items.target_gained if self.items else 0
                     went_battle = self.run_step(step)
                     errors = 0
+                    if self.dash:
+                        self.dash.render(force=True)
                 except PauseRequested:
                     self.pause_loop()
                     need_locate = True  # 止めている間に動かしたかもしれないので現在地を判定し直す
@@ -1013,6 +1038,7 @@ class Bot:
                         self.log_stats()
         except (StopRequested, KeyboardInterrupt) as e:
             log.info("停止: %s", e or "Ctrl+C")
+            self._state(f"停止（{e or 'Ctrl+C'}）")
         finally:
             keep_pc_awake(False)
             self.hid.release_all()
@@ -1021,17 +1047,26 @@ class Bot:
             if self.show:
                 cv2.destroyAllWindows()
 
-    def log_stats(self):
+    def totals(self):
+        """今回の時間と、これまでの合計（progress.json ＋ 今回）。"""
         s = self.stats
         h = (time.time() - s["start"] - s["paused"]) / 3600  # 一時停止中の時間は除く
-        log.info("統計 今回 %.2fh: 周回%d ルーラ%d 発見%d（別の人で見送り%d）会話%d 戦闘%d 復帰%d",
-                 h, s["loops"], s["rula"], s["found"], s["other_npc"], s["talks"], s["battles"], s["recoveries"])
-        # これまでの合計（logs/progress.json）
         b = self.progress_base
         tot = {k: b.get(k, 0) + s[k] for k in ("loops", "rula", "found", "talks", "battles")}
         tot["hours"] = b.get("hours", 0.0) + h
-        if self.items:
-            tot["target_gained"] = b.get("target_gained", 0) + self.items.target_gained
+        tot["target_gained"] = b.get("target_gained", 0) + (self.items.target_gained if self.items else 0)
+        tot["session_hours"] = h
+        return tot
+
+    def log_stats(self):
+        s = self.stats
+        tot = self.totals()
+        h = tot.pop("session_hours")
+        log.info("統計 今回 %.2fh: 周回%d ルーラ%d 発見%d（別の人で見送り%d）会話%d 戦闘%d 近づけなかった%d 復帰%d",
+                 h, s["loops"], s["rula"], s["found"], s["other_npc"], s["talks"], s["battles"], s["approach_fail"],
+                 s["recoveries"])
+        if self.items and self.items.others:
+            log.info("統計 証以外（学者に話しかけた）: %s", "  ".join(f"{k}:{v}" for k, v in self.items.others.items()))
         try:
             with open(self.progress_path, "w", encoding="utf-8") as f:
                 json.dump(tot, f, ensure_ascii=False, indent=2)

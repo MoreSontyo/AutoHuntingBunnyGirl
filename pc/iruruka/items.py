@@ -9,6 +9,7 @@ target（既定: ヒャドガードの証）の「いまの所持数」と「目
     HYADO_GUARD_GOAL=999
 入手するたびにボットが OWNED を 1 増やして書き戻す。手で持ち数を直したいときは .env を書き換える。
 """
+import difflib
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 import cv2
 import numpy as np
@@ -25,6 +27,11 @@ log = logging.getLogger("items")
 
 OCR_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ocr.ps1")
 ITEM_RE = re.compile(r"(?:は)?([^は「」、。!！]+?の証)を?手に入?れ")
+# 証以外も含めた「〇〇を手に入れた」。証以外（せかいじゅのしずく など）は学者がくれるもの
+ANY_ITEM_RE = re.compile(r"(?:は)?([^は「」、。!！]+?)を?手に入?れ")
+# バニーガールがくれる証（8 種）。OCR で読んだ名前は、いちばん近いものに直して数える
+KNOWN_ITEMS = ["ヒャドガードの証", "ボミエガードの証", "マヌーサガードの証", "踊り封じガードの証",
+               "ギラガードの証", "呪いガードの証", "メタルつぶしの証", "ゼロ封じの証"]
 # 文字認識でよくある読み違い（入→人 など）。照合の前にだけ直す
 _OCR_FIX = str.maketrans({"人": "入", "註": "証", "詛": "証"})
 
@@ -35,6 +42,24 @@ _NORM = str.maketrans({"ャ": "ヤ", "ュ": "ユ", "ョ": "ヨ", "ッ": "ツ", "
 
 def norm(s):
     return re.sub(r"\s+", "", s).translate(_NORM)
+
+
+def loose(s):
+    """照合用にさらにゆるくする: ひらがなの小さい文字・濁点／半濁点の違いも無視する（ぶ／ぷ／ふ、っ／つ）。"""
+    s = norm(s).translate(str.maketrans("ゃゅょっぁぃぅぇぉ", "やゆよつあいうえお"))
+    return "".join(c for c in unicodedata.normalize("NFD", s) if not unicodedata.combining(c))
+
+
+def canonical(name, known, cutoff=0.75):
+    """OCR で読んだ名前を、known の中のいちばん近い正しい名前に直す。近いものがなければ None。"""
+    k = loose(name)
+    for x in known:
+        if loose(x) == k:
+            return x
+    best = max(known, key=lambda x: difflib.SequenceMatcher(None, loose(x), k).ratio(), default=None)
+    if best and difflib.SequenceMatcher(None, loose(best), k).ratio() >= cutoff:
+        return best
+    return None
 
 
 def read_env(path):
@@ -100,7 +125,19 @@ class ItemWatcher:
         if os.path.exists(self.path):
             with open(self.path, encoding="utf-8") as f:
                 self.counts = json.load(f)
+        self.known = cfg.get("known", KNOWN_ITEMS)
+        # 以前の読み違いで記録した名前（メタルっぷしの証 など）は、正しい名前にまとめ直す
+        fixed = {}
+        for k, v in self.counts.items():
+            key = canonical(k, self.known) or k
+            fixed[key] = fixed.get(key, 0) + v
+        if fixed != self.counts:
+            log.info("入手記録の名前を直しました: %s → %s", self.counts, fixed)
+            self.counts = fixed
+            self._save_counts()
         self.session = {}
+        self.others = {}  # 証以外にもらったもの（学者に話しかけたしるし）: 名前 → 回数（今回）
+        self.on_event = None  # 入手したときに呼ぶ（ターミナルの表示用）。(文, 色) を受け取る
         self.last_crop = None
         # 目標アイテムの所持数・目標数（.env）
         self.target = cfg.get("target", "ヒャドガードの証")
@@ -163,24 +200,39 @@ class ItemWatcher:
         elif norm(self.target)[:-2] in norm(fixed) and ("手に" in fixed or "入れ" in fixed):
             item = self.target  # 「の証」が崩れて読めても、目当てのアイテム名と「手に入れ」があれば数える
         else:
-            if "手に入" in fixed or "の証" in fixed:
+            m2 = ANY_ITEM_RE.search(fixed)
+            if m2 and "証" not in m2.group(1):
+                self.record_other(m2.group(1).strip(), c, text)
+            elif "手に入" in fixed or "の証" in fixed:
                 log.warning("証らしいメッセージを読めなかった: %s", text)
                 self.save_image(c, "unread")
             return None
         self.record(item, frame, text)
         return item
 
-    def record(self, item, frame, text):
-        n = norm(item)
-        hit = any(h == n or h in n for h in self.highlight)
-        # 正規化して同じ名前なら同じアイテムとして数える（OCR の揺れ対策）
-        key = next((k for k in self.counts if norm(k) == n), item)
-        if n == norm(self.target):
-            key = self.target  # 目標アイテムは正しい表記で数える
-        self.counts[key] = self.counts.get(key, 0) + 1
-        self.session[key] = self.session.get(key, 0) + 1
+    def record_other(self, item, img, text):
+        """証以外をもらった = バニーではなく学者に話しかけた。証の数には入れず、回数だけ残す。"""
+        self.others[item] = self.others.get(item, 0) + 1
+        self.save_image(img, "other")
+        log.warning("証ではない %s をもらった（学者に話しかけたらしい）  [%s]", item, text)
+        if self.on_event:
+            self.on_event(f"証ではない {item} をもらった（学者に話しかけたらしい）", None)
+
+    def _save_counts(self):
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump(self.counts, f, ensure_ascii=False, indent=2)
+
+    def record(self, item, frame, text):
+        # OCR の揺れ（メタルっぷしの証 など）は、8 種の正しい名前に直して数える
+        key = canonical(item, self.known)
+        if key is None:
+            log.warning("知らない証の名前を読んだ: %s（そのまま数えます）", item)
+            key = next((k for k in self.counts if norm(k) == norm(item)), item)
+        n = norm(key)
+        hit = any(h == n or h in n for h in self.highlight)
+        self.counts[key] = self.counts.get(key, 0) + 1
+        self.session[key] = self.session.get(key, 0) + 1
+        self._save_counts()
         self.save_image(self.crop(frame), key)
         total, now = self.counts[key], self.session[key]
         log.info("入手: %s（ボットで累計 %d 個 / 今回 %d 個）  [%s]", key, total, now, text)
@@ -195,8 +247,12 @@ class ItemWatcher:
                         f"（残り {max(0, self.goal - self.owned)}）  今回 {now} 個")
             else:
                 line = f"★ {key} を手に入れた！  累計 {total} 個（今回 {now} 個）"
-            print(f"{self.color}{line}\033[0m", file=sys.stderr, flush=True)
             log.info(line)
+        if self.on_event:
+            self.on_event(f"★ {key}" + (f"  所持 {self.owned}/{self.goal}" if is_target else ""),
+                          self.color if hit else None)
+        elif hit:
+            print(f"{self.color}{line}\033[0m", file=sys.stderr, flush=True)
 
     def save_image(self, img, name):
         # cv2.imwrite は日本語のファイル名を保存できない（黙って失敗する）ので、エンコードしてから書く
