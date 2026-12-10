@@ -94,12 +94,28 @@
   "searches": {
     "_説明": "地点ごとのバニーガール探索。region は探す範囲、templates は切り抜き画像（複数可）",
     "shisha": {
+    "_others": "バニーがいないとき、そこに立っている人（学者・男戦士・女戦士）を見分けて数える。話しかけはしない。周りを透明にした人影だけのテンプレートで照合（本人 0.78〜1.0、ほかの人・誰もいない 0.55 以下）",
+    "others_threshold": 0.7,
+    "others": [
+      {"name": "学者", "id": "scholar", "path": "templates/npc/shisha_scholar_*.png"},
+      {"name": "男戦士", "id": "warrior_m", "path": "templates/npc/shisha_warrior_m_*.png"},
+      {"name": "女戦士", "id": "warrior_f", "path": "templates/npc/shisha_warrior_f_*.png"}
+    ],
+    "_save_misses": "見落とし調べ用。true にすると「いない」と判定した画面を logs/misses に JPEG で残す（1 枚 260KB ほど）",
+    "save_misses": false,
       "region": [720, 154, 460, 230],
       "scale": 0.5,
       "templates": [ { "path": "templates/bunny/shisha_*.png", "threshold": 0.7 } ],
       "duration": 1.5, "confirm_frames": 2, "confirm_window": 4, "near_miss_margin": 0.15
     },
     "kaze": {
+      "_others": "バニーがいないとき、そこに立っている人（学者・男戦士・女戦士）を見分けて数える。話しかけはしない。周りを透明にした人影だけのテンプレートで照合（本人 0.78〜1.0、ほかの人・誰もいない 0.55 以下）",
+      "others_threshold": 0.7,
+      "others": [
+        {"name": "学者", "id": "scholar", "path": "templates/npc/kaze_scholar_*.png"},
+        {"name": "男戦士", "id": "warrior_m", "path": "templates/npc/kaze_warrior_m_*.png"},
+        {"name": "女戦士", "id": "warrior_f", "path": "templates/npc/kaze_warrior_f_*.png"}
+      ],
       "region": [760, 174, 330, 150],
       "scale": 1.0,
       "templates": [ { "path": "templates/bunny/kaze_*.png", "threshold": 0.7 },

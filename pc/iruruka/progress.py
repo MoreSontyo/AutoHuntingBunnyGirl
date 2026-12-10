@@ -77,9 +77,18 @@ class Dashboard(logging.Handler):
         L = [f"イルルカSP バニーガール周回ボット   {time.strftime('%m/%d %H:%M:%S')}   状態: {self.state}",
              "",
              f"今回  {t['session_hours']:.2f} 時間   周回 {s['loops']}   ルーラ {s['rula']}",
-             f"      バニー発見 {s['found']}（学者で見送り {s['other_npc']}）  会話 {s['talks']}  戦闘 {s['battles']}"
+             f"      バニー発見 {s['found']}（バニー以外の人で見送り {s['other_npc']}）  会話 {s['talks']}  戦闘 {s['battles']}"
              f"  近づけなかった {s['approach_fail']}  復帰 {s['recoveries']}",
              f"累計  {t['hours']:.1f} 時間   周回 {t['loops']}   発見 {t['found']}   戦闘 {t['battles']}"]
+        # 地点ごとに、そこにいた人（今回の回数。かっこ内は累計）
+        seen = getattr(b, "seen", {})
+        if seen or t.get("seen"):
+            L += ["", "いた人（今回／かっこ内は累計）"]
+            for spot in list(dict.fromkeys(list(seen) + list(t.get("seen", {})))):
+                now, tot = seen.get(spot, {}), t.get("seen", {}).get(spot, {})
+                L.append(f"  {spot}: " + "  ".join(f"{k} {now.get(k, 0)}({tot.get(k, 0)})"
+                                                    for k in ("バニー", "学者", "男戦士", "女戦士", "誰もいない")
+                                                    if k in now or k in tot))
         it = b.items
         if it:
             left = max(0, it.goal - it.owned)

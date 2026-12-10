@@ -82,6 +82,16 @@ class Bot:
         self.views = {k: Anchor(k, v, R) for k, v in cfg.get("views", {}).items() if not k.startswith("_")}
         self.areas = {k: Anchor(k, v, R) for k, v in cfg.get("areas", {}).items() if not k.startswith("_")}
         self.searches = {k: SpriteDetector(v, R) for k, v in cfg["searches"].items() if not k.startswith("_")}
+        # バニーがいないときに、そこに立っている別の人（学者・男戦士・女戦士）を見分けて数える（話しかけはしない）
+        self.others = {}
+        for k, v in cfg["searches"].items():
+            if k.startswith("_") or not isinstance(v, dict):
+                continue
+            thr = v.get("others_threshold", 0.7)
+            self.others[k] = [(o["name"], o.get("id", o["name"]), SpriteDetector(
+                {"region": v.get("region"), "scale": v.get("scale", 0.5),
+                 "templates": [{"path": o["path"], "threshold": o.get("threshold", thr)}]}, R))
+                for o in v.get("others", []) if isinstance(o, dict)]
         ic = cfg.get("items", {})
         self.items = ItemWatcher(ic, R) if ic.get("enabled", True) else None
         self.route = [s for s in cfg["route"] if isinstance(s, dict) and "rula" in s]
@@ -89,15 +99,17 @@ class Bot:
         self.start = start  # None = 現在地を自動判定
         self.pos = (start or 0) % len(self.route)
         self.log_dir = R(cfg.get("log_dir", "logs"))
-        for sub in ("detections", "near_miss", "errors", "views", "other_npc"):
+        for sub in ("detections", "near_miss", "errors", "views", "other_npc", "misses"):
             os.makedirs(os.path.join(self.log_dir, sub), exist_ok=True)
         self.stop_file = R(cfg.get("stop_file", "STOP"))
         self.pause_file = R(cfg.get("pause_file", "PAUSE"))
         self.paused = False  # p キーで切り替え
         self.seq = None
-        self.last_near_save = 0.0
+        self.last_near_save = {}  # 探索地点ごと（続けて別の地点を探しても、それぞれ残す）
         self.stats = dict(loops=0, rula=0, found=0, other_npc=0, talks=0, battles=0, approach_fail=0, recoveries=0,
                           start=time.time(), paused=0.0)
+        # 地点ごとに、探したときそこに誰がいたか: {"死者の城": {"バニー": 3, "学者": 5, "誰もいない": 10, ...}}
+        self.seen = {}
         # 目標達成までの計測用に、これまでの実行の合計を logs/progress.json に残す（止めても続きから足す）
         self.progress_path = os.path.join(self.log_dir, "progress.json")
         self.progress_base = {}
@@ -533,13 +545,14 @@ class Bot:
         sc = self.cfg["searches"][key]
         conf = Confirmer(sc.get("confirm_frames", 2), sc.get("confirm_window", 4))
         deadline = time.monotonic() + sc.get("duration", 1.5)
-        best_all, best_frame = 0.0, None
+        best_all, best_frame, last_f = 0.0, None, None
         # red_min: 同じ場所に立つ別の人（風の塔の夜の学者）を、枠の内側の赤い服の割合で除く
         red_min, rejected = sc.get("red_min"), []
         while time.monotonic() < deadline:
             f = self.frame()
             if self.screen(f) != "field":
                 continue
+            last_f = f
             dets, best = det.detect(f)
             if red_min is not None and dets:
                 keep = []
@@ -557,6 +570,7 @@ class Bot:
             self._show(f, dets, det.region, f"SEARCH {key} {best:.2f}")
             if conf.push(bool(dets)):
                 self.stats["found"] += 1
+                self._seen(step["name"], "バニー")
                 p = self.save("detections", f, dets, det.region, f"{key}_{dets[0].score:.2f}")
                 log.info("バニーガール発見 @%s score=%.3f pos=(%.0f,%.0f) -> %s",
                          step["name"], dets[0].score, dets[0].x, dets[0].y, p)
@@ -566,19 +580,51 @@ class Bot:
         near = sc.get("near_miss_margin", 0.15)
         if rejected:
             d, r = max(rejected, key=lambda t: t[0].score)
-            self.stats["other_npc"] += 1
             log.info("%s: バニーと同じ形の別の人がいる（赤い服 %.2f < %.2f, (%.0f,%.0f) score=%.2f, %d フレーム）→ 話しかけない",
                      step["name"], r, red_min, d.x, d.y, d.score, len(rejected))
-            self._event(f"{step['name']}: 学者がいたので見送り")
-            if time.time() - self.last_near_save > 10:
-                self.last_near_save = time.time()
-                self.save("other_npc", f, [d], det.region, f"{key}_{r:.2f}")
+            self._other_npc(key, step["name"], "学者", "scholar", f, d)
             return None
-        if best_frame is not None and best_all >= det.min_threshold - near and time.time() - self.last_near_save > 10:
-            self.last_near_save = time.time()
+        # バニーがいなければ、別の人（学者・男戦士・女戦士）が立っていないかを見て数える
+        who = self.identify(key, last_f) if last_f is not None else None
+        if who:
+            name, nid, d = who
+            log.info("%s: %s がいる（score=%.2f, (%.0f,%.0f)）→ 話しかけない", step["name"], name, d.score, d.x, d.y)
+            self._other_npc(key, step["name"], name, nid, last_f, d)
+            return None
+        if best_frame is not None and best_all >= det.min_threshold - near and time.time() - self.last_near_save.get(key, 0) > 10:
+            self.last_near_save[key] = time.time()
             self.save("near_miss", best_frame, region=det.region, tag=f"{key}_{best_all:.2f}")
+        elif best_frame is not None and sc.get("save_misses"):
+            # 見落とし調べ用: 「いない」と判定した画面を軽い JPEG で logs/misses に残す（スコアが低くても）
+            name = time.strftime("%Y%m%d_%H%M%S") + f"_{key}_{best_all:.2f}.jpg"
+            cv2.imwrite(os.path.join(self.log_dir, "misses", name), best_frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
         log.info("%s: いない（best=%.2f）", step["name"], best_all)
+        self._seen(step["name"], "誰もいない")
         return None
+
+    def identify(self, key, frame):
+        """バニー以外で、その地点に立つことのある人のうち、いちばん合う人を返す: (名前, id, Detection) か None。"""
+        best = None
+        for name, nid, det in self.others.get(key, []):
+            dets, _ = det.detect(frame)
+            if dets and (best is None or dets[0].score > best[2].score):
+                best = (name, nid, dets[0])
+        return best
+
+    def _seen(self, spot, who):
+        c = self.seen.setdefault(spot, {})
+        c[who] = c.get(who, 0) + 1
+
+    def _other_npc(self, key, spot, name, nid, frame, d):
+        """バニーではない人がいた: 数えて、ときどき探索範囲の切り抜きを logs/other_npc に残す（JPEG）。"""
+        self.stats["other_npc"] += 1
+        self._seen(spot, name)
+        if time.time() - self.last_near_save.get(key, 0) > 10:
+            self.last_near_save[key] = time.time()
+            x, y, w, h = self.searches[key].region
+            img = draw_detections(frame, [d], None)[max(0, y - 20):y + h + 20, max(0, x - 20):x + w + 20]
+            name_ = time.strftime("%Y%m%d_%H%M%S") + f"_{key}_{nid}_{d.score:.2f}.jpg"
+            cv2.imwrite(os.path.join(self.log_dir, "other_npc", name_), img, [cv2.IMWRITE_JPEG_QUALITY, 90])
 
     def _motion(self, a, b, ac):
         """2 枚のフレームで、3D 画面（プレイヤーの周りを除く）がどれだけ変わったか。歩けていればカメラごと動くので大きい。"""
@@ -1055,6 +1101,11 @@ class Bot:
         tot = {k: b.get(k, 0) + s[k] for k in ("loops", "rula", "found", "talks", "battles")}
         tot["hours"] = b.get("hours", 0.0) + h
         tot["target_gained"] = b.get("target_gained", 0) + (self.items.target_gained if self.items else 0)
+        seen = {sp: dict(c) for sp, c in b.get("seen", {}).items()}
+        for sp, c in self.seen.items():
+            for k, v in c.items():
+                seen.setdefault(sp, {})[k] = seen.get(sp, {}).get(k, 0) + v
+        tot["seen"] = seen
         tot["session_hours"] = h
         return tot
 
@@ -1062,9 +1113,11 @@ class Bot:
         s = self.stats
         tot = self.totals()
         h = tot.pop("session_hours")
-        log.info("統計 今回 %.2fh: 周回%d ルーラ%d 発見%d（別の人で見送り%d）会話%d 戦闘%d 近づけなかった%d 復帰%d",
+        log.info("統計 今回 %.2fh: 周回%d ルーラ%d 発見%d（バニー以外の人で見送り%d）会話%d 戦闘%d 近づけなかった%d 復帰%d",
                  h, s["loops"], s["rula"], s["found"], s["other_npc"], s["talks"], s["battles"], s["approach_fail"],
                  s["recoveries"])
+        for spot, c in self.seen.items():
+            log.info("統計 %s にいた人（今回）: %s", spot, "  ".join(f"{k}:{v}" for k, v in c.items()))
         if self.items and self.items.others:
             log.info("統計 証以外（学者に話しかけた）: %s", "  ".join(f"{k}:{v}" for k, v in self.items.others.items()))
         try:
