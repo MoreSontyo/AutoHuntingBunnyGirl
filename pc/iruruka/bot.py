@@ -37,7 +37,7 @@ from .capture import Capture
 from .config import resolve
 from .hid_client import HidClient
 from .items import ItemWatcher
-from .vision import Anchor, Confirmer, SpriteDetector, Tracker, bunny_color_ratio, crop, draw_detections
+from .vision import Anchor, Confirmer, SpriteDetector, Tracker, bunny_color_ratio, crop, draw_detections, red_ratio
 
 log = logging.getLogger("bot")
 
@@ -89,14 +89,14 @@ class Bot:
         self.start = start  # None = 現在地を自動判定
         self.pos = (start or 0) % len(self.route)
         self.log_dir = R(cfg.get("log_dir", "logs"))
-        for sub in ("detections", "near_miss", "errors", "views"):
+        for sub in ("detections", "near_miss", "errors", "views", "other_npc"):
             os.makedirs(os.path.join(self.log_dir, sub), exist_ok=True)
         self.stop_file = R(cfg.get("stop_file", "STOP"))
         self.pause_file = R(cfg.get("pause_file", "PAUSE"))
         self.paused = False  # p キーで切り替え
         self.seq = None
         self.last_near_save = 0.0
-        self.stats = dict(loops=0, rula=0, found=0, talks=0, battles=0, recoveries=0, start=time.time(), paused=0.0)
+        self.stats = dict(loops=0, rula=0, found=0, other_npc=0, talks=0, battles=0, recoveries=0, start=time.time(), paused=0.0)
         # 目標達成までの計測用に、これまでの実行の合計を logs/progress.json に残す（止めても続きから足す）
         self.progress_path = os.path.join(self.log_dir, "progress.json")
         self.progress_base = {}
@@ -212,44 +212,173 @@ class Bot:
                 if got is None:
                     raise StepTimeout(f"{label}[{i}] '{a.get('_note', '')}' で {a['wait']} が出ない")
 
-    def turn_camera(self, t):
-        """カメラボタンを中心から dx だけドラッグして少しずつ回し、景色 view が一致したら止める。
-        このゲームはカメラ操作が反転: 左を向くには右（dx > 0）へドラッグする。"""
-        cx, cy = self.ui["camera_button"]
-        v = self.views[t["view"]]
-        dx = t.get("dx", 60)
-        best, prev = -1.0, -1.0
-        hist = []
-        for i in range(t.get("max_steps", 12)):
-            f = self.frame()
-            s = v.score(f)
-            hist.append(round(s, 2))
-            self._show(f, text=f"TURN {t['view']} {s:.2f}")
-            if s >= v.tpl.threshold:
-                log.info("カメラ回転 OK（%d 回, %s=%.2f）推移=%s", i, t["view"], s, hist)
-                return True
-            if best >= 0.35 and s < prev - 0.1:
-                # 一致する向きを通り過ぎた → 1 回分戻す
-                self._drag_camera(cx, cy, -dx, t.get("hold", 0.12) * 0.5)
-                time.sleep(t.get("pause", 0.5))
-                s = v.score(self.frame())
-                log.info("カメラ回転: 通り過ぎたので 1 回戻した（%s=%.2f）推移=%s", t["view"], s, hist)
-                return s >= v.tpl.threshold
-            best, prev = max(best, s), s
-            # 目標に近づいたら（しきい値の 7 割以上）半分の長さで細かく回す
-            hold = t.get("hold", 0.12) * (0.5 if s >= v.tpl.threshold * 0.7 else 1.0)
-            self._drag_camera(cx, cy, dx, hold)
-            time.sleep(t.get("pause", 0.5))
-        log.warning("カメラ回転: %s に合わない（best=%.2f）推移=%s", t["view"], best, hist)
-        return False
+    # ---------------- カメラ ----------------
+    # カメラボタンはスティックと同じで、押したまま横へずらしているあいだ回り続ける。
+    # 速さはずらす量で決まり（3px で 1 フレーム約 3px、12〜15px 以上は全速の約 25px で頭打ち）、
+    # 指を動かしてから実際に回り始める・止まるまで約 0.2 秒遅れる（全速で離すとさらに約 190px 回る）。
+    # 以前のように短いドラッグを何度も繰り返すと、1 回ごとの回転量がばらつき（同じ長さでも 70〜140px）、
+    # 惰性も読めないので、回りすぎてバニーを見失っていた。
+    # そこで 1 回だけ押して離さずに回し、画面の横ずれ（odo）を毎フレーム測って、惰性込みで目標に届くところで離す。
+    # 大きく回すときは全速（惰性は大きいが毎回ほぼ同じ）、小さく回すときはゆっくり（惰性がほとんどない）。
+    # このゲームはカメラ操作が反転: 右へドラッグ（direction=+1）すると景色が右へ流れる（= 左を向く）。
+    def _cam_gray(self, f):
+        x, y, w, h = self.ui.get("camera_odometry_region", [710, 70, 500, 240])
+        return cv2.cvtColor(f[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY).astype("float32")
 
-    def _drag_camera(self, cx, cy, dx, hold):
+    def _cam_coming(self, rate, slow):
+        """いま離したら、このあと何 px 回るか（測った値に合わせた見積もり）。"""
+        c = self.ui.get("camera_control", {})
+        if slow:
+            return c.get("slow_coast", 8) * rate + 2
+        c0, c1, full = c.get("fast_coast", [100, 190, 26])  # [回り始める前に離したとき, 全速で離したとき, 全速の速さ]
+        return c0 + (c1 - c0) * min(1.0, rate / full)
+
+    def rotate_camera(self, direction, control, slow=False, max_time=None, settle_max=1.2):
+        """カメラボタンを 1 回押し、離さずに回す。毎フレーム control(frame, odo, held) を呼ぶ。
+        押している間の戻り値は「回す向きにあと何 px 回したいか」で、惰性で回る分を見込んで届くところで離す。
+        slow=True はゆっくり（細かい直し用）。離したあとの惰性の間も held=False で呼ぶ（戻り値は無視）。
+        止まるまで待ってから (止まった画面, odo) を返す。odo は景色が右へ流れた量（px, 左へは負）。"""
+        c = self.ui.get("camera_control", {})
+        cx, cy = self.ui["camera_button"]
+        sgn = 1 if direction > 0 else -1
+        off = c.get("slow_offset", 4) if slow else c.get("fast_offset", 20)
+        max_time = max_time or (4.0 if slow else 2.5)
+        f = self.frame()
+        g = self._cam_gray(f)
+        win = cv2.createHanningWindow((g.shape[1], g.shape[0]), cv2.CV_32F)
+        odo, rate, held = 0.0, 0.0, True
+        # 1 フレームでこれ以上は動かない（全速でも 26px 前後、ゆっくりなら数 px）。超えた値は測り違いとして扱う
+        vmax = c.get("slow_max_rate", 12) if slow else c.get("max_rate", 32)
+        # ゆっくり回すときは押してすぐ離さない（押した直後の 1 フレームの測り違いで離してしまわないように）。
+        # 全速は到着時の向き合わせ（175px）のように 0.2 秒ほどで離すのが正しいので制限しない
+        min_hold = c.get("min_hold", 0.25) if slow else 0.0
+        # 測れなかったフレームは「少なくともこの速さで回っている」とみなす（押してから latency 秒後から）。
+        # 直前の速さだけで埋めると、回り始める前（速さ 0）に空と草だけの景色になったとき、回っていないことになって
+        # 上限の時間まで回り続けてしまう
+        latency = c.get("latency", 0.2)
+        nominal = c.get("slow_rate", 4) if slow else c.get("fast_rate", 15)
+        # ゆっくり回すとき、続けて測れないフレームがこれだけ続いたら、見当がつかないので離す（全速のときは速さが安定しているので続ける）
+        bad_run, bad_stop = 0, c.get("bad_stop", 10) if slow else 10 ** 9
+        self.cam_bad = 0
+        if control(f, odo, True) <= self._cam_coming(0.0, slow):
+            return f, 0.0  # 押すだけで行き過ぎる
         self.hid.press_at(cx, cy)
-        for k in range(1, 6):
-            self.hid.move_held(cx + dx * k / 5, cy)
-            time.sleep(0.02)
-        time.sleep(hold)
-        self.hid.release()
+        try:
+            # 押した位置から少しずつずらす（いきなり飛ぶとドラッグとして受け取られないことがある）
+            for k in range(1, 4):
+                self.hid.move_held(cx + sgn * off * k / 3, cy)
+                time.sleep(0.01)
+            t0 = time.monotonic()
+            trace = []  # 調べる用: 押してからの秒 H(押している)/c(惰性) 測った横ずれ/確からしさ *=測れない
+            while True:
+                seq0 = self.seq
+                f = self.frame()
+                n = max(1, self.seq - seq0)  # 処理が遅れて飛ばしたフレームの数も数える
+                g2 = self._cam_gray(f)
+                (sx, _), resp = cv2.phaseCorrelate(g, g2, win)
+                g = g2
+                raw = sx
+                # 夜空のように模様の少ない景色では測り違えることがある。回している向きと逆には流れないし、
+                # 1 フレームで全速以上は動かないので、ありえない値や当てにならない値は直前の速さで置き換える
+                sx *= sgn
+                if resp < 0.04 or sx < -3 or sx > vmax * n:
+                    self.cam_bad += 1
+                    bad_run += 1
+                    r = rate
+                    if held and time.monotonic() - t0 > latency:
+                        r = max(r, nominal)
+                    sx = min(r * n * (1.0 if held else 0.8), vmax * n)
+                else:
+                    bad_run = 0
+                sx = max(0.0, sx)
+                odo += sx * sgn
+                rate = sx / n
+                trace.append(f"{time.monotonic() - t0:.2f}{'H' if held else 'c'}{raw:+.0f}/{resp:.2f}{'*' if bad_run else ''}")
+                if held:
+                    el = time.monotonic() - t0
+                    if el >= min_hold and (control(f, odo, True) <= self._cam_coming(rate, slow) or el > max_time
+                                           or bad_run >= bad_stop):
+                        self.hid.move_held(cx, cy)  # 中央へ戻してから離す
+                        self.hid.release()
+                        held, t1, still = False, time.monotonic(), 0
+                else:
+                    control(f, odo, False)
+                    still = still + 1 if sx < 0.5 else 0
+                    if still >= 3 or time.monotonic() - t1 > settle_max:
+                        log.debug("カメラ %s%s odo=%+.0f 離した %.2fs: %s", "ゆっくり" if slow else "全速",
+                                  "右" if sgn > 0 else "左", odo, t1 - t0, " ".join(trace))
+                        return f, odo
+        finally:
+            if held:
+                self.hid.release()
+
+    def rotate_camera_by(self, amount, watch=None, slow=None):
+        """景色を amount px だけ横へ流す（正 = 右へ流れる = 左を向く）。
+        slow を省くと、fast_min px より小さいときはゆっくり回す。"""
+        if slow is None:
+            slow = abs(amount) < self.ui.get("camera_control", {}).get("fast_min", 200)
+
+        def control(f, odo, held):
+            if watch:
+                watch(f, odo, held)
+            return abs(amount) - abs(odo)
+        return self.rotate_camera(1 if amount > 0 else -1, control, slow=slow)
+
+    def turn_camera(self, t):
+        """景色 view が一致する向きまでカメラを回す。dx の符号が回す向き（右へドラッグ = 左を向く）。
+        amount（到着したときの向きから一致する向きまでの景色の横ずれ px）があれば、1 回の押しっぱなしでそこまで回す。
+        回しながら一致度の山（最も合った位置）を覚えておき、合わなければ山の位置へ戻す（最大 fix_tries 回）。"""
+        v = self.views[t["view"]]
+        thr = v.tpl.threshold
+        sign = 1 if t.get("dx", 60) > 0 else -1
+        f = self.frame()
+        s = v.score(f)
+        if s >= thr:
+            log.info("カメラ回転 不要（%s=%.2f）", t["view"], s)
+            return True
+        base = 0.0  # 到着時からの累計の横ずれ
+        best = [s, 0.0]  # [最高の一致度, そのときの累計]
+        hist = [(0, round(s, 2))]
+
+        def watch(f, odo, held):
+            sc = v.score(f)
+            if sc > best[0]:
+                best[0], best[1] = sc, base + odo
+            hist.append((round(base + odo), round(sc, 2)))
+            self._show(f, text=f"TURN {t['view']} {sc:.2f}")
+
+        def first_move(f, odo, held):
+            watch(f, odo, held)
+            if t.get("amount"):
+                return t["amount"] - abs(odo)
+            # amount が無いときは全速で回し、一致度の山を越えたら離す（あとで山へ戻す）
+            passed = best[0] >= thr * 0.7 and hist[-1][1] < best[0] - 0.1
+            return 0.0 if passed else 10000.0
+
+        f, odo = self.rotate_camera(sign, first_move, max_time=t.get("max_time", 3.0))
+        base += odo
+        s = v.score(f)
+        tries = 0
+        while s < thr and tries < t.get("fix_tries", 3):
+            tries += 1
+            if best[0] < thr * 0.7:
+                # 山がまだ見えていない → 同じ向きに少し回す
+                need = sign * t.get("step", 120)
+            else:
+                need = best[1] - base
+            if abs(need) < t.get("min_fix", 25):
+                break
+            f, odo = self.rotate_camera_by(need, watch=watch)
+            base += odo
+            s = v.score(f)
+        pts = hist[:: max(1, len(hist) // 12)]
+        if s >= thr:
+            log.info("カメラ回転 OK（%s=%.2f, 回転 %+.0fpx, 直し %d 回, 山 %.2f@%+.0f）推移=%s",
+                     t["view"], s, base, tries, best[0], best[1], pts)
+            return True
+        log.warning("カメラ回転: %s に合わない（%.2f, 山 %.2f@%+.0f, 回転 %+.0fpx）推移=%s",
+                    t["view"], s, best[0], best[1], base, pts)
+        return False
 
     # ---------------- 画面の後始末（会話・戦闘・結果を最後まで進める） ----------------
     def resolve_to_field(self, timeout=None, text="RESOLVE", expect_battle=False):
@@ -390,11 +519,24 @@ class Bot:
         conf = Confirmer(sc.get("confirm_frames", 2), sc.get("confirm_window", 4))
         deadline = time.monotonic() + sc.get("duration", 1.5)
         best_all, best_frame = 0.0, None
+        # red_min: 同じ場所に立つ別の人（風の塔の夜の学者）を、枠の内側の赤い服の割合で除く
+        red_min, rejected = sc.get("red_min"), []
         while time.monotonic() < deadline:
             f = self.frame()
             if self.screen(f) != "field":
                 continue
             dets, best = det.detect(f)
+            if red_min is not None and dets:
+                keep = []
+                for d in dets:
+                    x0, y0 = int(d.x - d.w / 2) + 3, int(d.y - d.h / 2) + 3
+                    x1, y1 = int(d.x + d.w / 2) - 2, int(d.y + d.h / 2) - 2
+                    r = red_ratio(f[y0:y1, x0:x1])
+                    if r >= red_min:
+                        keep.append(d)
+                    else:
+                        rejected.append((d, r))
+                dets = keep
             if best > best_all:
                 best_all, best_frame = best, f
             self._show(f, dets, det.region, f"SEARCH {key} {best:.2f}")
@@ -406,6 +548,15 @@ class Bot:
                 return dets[0]
         # 閾値には届かないが惜しい画面は保存（テンプレート追加・閾値調整用）
         near = sc.get("near_miss_margin", 0.15)
+        if rejected:
+            d, r = max(rejected, key=lambda t: t[0].score)
+            self.stats["other_npc"] += 1
+            log.info("%s: バニーと同じ形の別の人がいる（赤い服 %.2f < %.2f, (%.0f,%.0f) score=%.2f, %d フレーム）→ 話しかけない",
+                     step["name"], r, red_min, d.x, d.y, d.score, len(rejected))
+            if time.time() - self.last_near_save > 10:
+                self.last_near_save = time.time()
+                self.save("other_npc", f, [d], det.region, f"{key}_{r:.2f}")
+            return None
         if best_frame is not None and best_all >= det.min_threshold - near and time.time() - self.last_near_save > 10:
             self.last_near_save = time.time()
             self.save("near_miss", best_frame, region=det.region, tag=f"{key}_{best_all:.2f}")
@@ -424,12 +575,22 @@ class Bot:
         diff[y0:max(0, (py + m - y) // 4), x0:max(0, (px + m - x) // 4)] = 0
         return float(cv2.mean(diff)[0])
 
-    def _stick(self, dx, dy, pulse):
+    def _stick_press(self, dx, dy):
+        """スティックの中央を押し、(dx, dy) の向きへ倒す（押したまま返す）。
+        押してすぐ端まで飛ばすと、ドラッグとして受け取られず歩かないことがある（カメラ操作の直後に多い）ので、
+        カメラボタンと同じく少しずつずらす。"""
         cx, cy = self.ui["stick_center"]
         r = self.ui.get("stick_radius", 100)
         d = math.hypot(dx, dy) or 1.0
         self.hid.press_at(cx, cy)
-        self.hid.move_held(cx + dx / d * r, cy + dy / d * r)
+        steps = self.ui.get("stick_steps", 3)
+        for k in range(1, steps + 1):
+            self.hid.move_held(cx + dx / d * r * k / steps, cy + dy / d * r * k / steps)
+            if k < steps:
+                time.sleep(0.01)
+
+    def _stick(self, dx, dy, pulse):
+        self._stick_press(dx, dy)
         time.sleep(pulse)
         self.hid.release()
 
@@ -472,7 +633,6 @@ class Bot:
         # 横へ歩くとカメラが後ろへ回り込み、バニーが画面の右へ流れて消えてしまうので、
         # 小刻みに歩いては探し直し、右端へ寄ったり見えなくなったりしたらカメラを右へ回して画面に戻す
         wide = ac.get("redetect_region", [700, 64, 520, 430])
-        camx, camy = self.ui["camera_button"]
 
         def find_bunny():
             nonlocal f
@@ -489,34 +649,71 @@ class Bot:
             tracker.revert()
             return None
 
+        def recenter(pos, last_x, want=None, lo=None, hi=None):
+            """右へ流れた（見えなくなった）バニーを、カメラを 1 回の押しっぱなしで回して recenter_to へ戻す（大きく戻すときは全速、少しだけのときはゆっくり）。
+            見えないときは右の端の外（offscreen_x）にいるとみなす。回ったあとに見つからなければ、
+            回った量からいまの位置を見積もって（回りすぎなら左の外）、最大 recenter_tries 回まで回し直す。
+            want / lo / hi を渡すと、その位置・範囲に合わせる（走り出す前の向き合わせ用）。"""
+            x = pos[0] if pos else max(last_x, ac.get("offscreen_x", 1240))
+            want = ac.get("recenter_to", 960) if want is None else want
+            lo = ac.get("recenter_min", 760) if lo is None else lo
+            hi = ac.get("recenter_x", 1080) if hi is None else hi
+            # バニーは景色（空や塔）とほぼ同じだけ横へ流れる（測ると 1.0〜1.1 倍）
+            gain = ac.get("recenter_gain", 1.0)
+            hist = []
+            for k in range(ac.get("recenter_tries", 3)):
+                direction = 1 if want > x else -1
+
+                def control(fr, odo, held):
+                    # 回している最中に探すと 1 フレームの処理が遅れて離すのが遅れる（回りすぎる）ので、回った量だけで見積もる
+                    return (want - (x + odo * gain)) * direction / gain  # あと何 px 回せば want に来るか
+
+                slow = abs(want - x) / gain < self.ui.get("camera_control", {}).get("fast_min", 200)
+                _, odo = self.rotate_camera(direction, control, slow=slow)
+                p = find_bunny()
+                x_guess = x + odo * gain
+                hist.append(f"{odo:+.0f}px(測り違い {self.cam_bad})→"
+                            + (f"{p[0]:.0f}" if p else f"見えない(予想 {x_guess:.0f})"))
+                if p and lo <= p[0] <= hi:
+                    log.info("カメラを回してバニーを画面に戻した → (%.0f,%.0f) %s", p[0], p[1], " ".join(hist))
+                    return p
+                x = p[0] if p else x_guess
+            log.info("カメラを回してもバニーが %s %s", "見つからない" if p is None else f"中央に来ない ({p[0]:.0f})",
+                     " ".join(hist))
+            return p
+
+        pos, last_x = (target.x, target.y, target.score), target.x
         for i, pm in enumerate(ac.get("premove", [])):
             total, step = pm["time"], pm.get("step", 0.2)
             log.info("先に%sへ %g 秒歩いて障害物を避ける（%d/%d）", pm.get("_name", "決めた向き"),
                      total, i + 1, len(ac["premove"]))
-            done, pos = 0.0, None
+            done = 0.0
             while done < total - 1e-6:
                 t = min(step, total - done)
                 self._stick(pm["dir"][0], pm["dir"][1], t)
                 done += t
                 time.sleep(pm.get("settle", 0.2))
                 pos = find_bunny()
-                turns = 0
-                while turns < ac.get("look_turns", 6) and (pos is None or pos[0] > ac.get("recenter_x", 1080)):
-                    # カメラ操作は反転: 右を向くには左（dx < 0）へドラッグ
-                    self._drag_camera(camx, camy, -ac.get("look_dx", 60), ac.get("look_hold", 0.05))
-                    time.sleep(ac.get("look_pause", 0.35))
-                    turns += 1
-                    pos = find_bunny()
-                if turns:
-                    log.info("カメラを右へ %d 回まわしてバニーを画面に戻した → %s", turns,
-                             f"({pos[0]:.0f},{pos[1]:.0f})" if pos else "見つからない")
+                if pos is None or pos[0] > ac.get("recenter_x", 1080):
+                    pos = recenter(pos, last_x)
                 if pos is None:
                     break
+                last_x = pos[0]
             moves.append(f"p{done:g}s")  # p=先に歩いた秒数
             if pos is None:
                 log.info("避けたあとバニーが見つからない → 止まって探す")
                 break
             log.info("避けたあとのバニー → (%.0f,%.0f) score=%.2f", *pos)
+        # aim: 避け終わったら、バニーが画面のまん中（プレイヤーの真上）に来るようにカメラを回してから走り出す。
+        # 斜めに見えるバニーへ走ると、走るにつれてカメラが回り込み、向きを直し続けてジグザグになるため
+        aim = ac.get("aim")
+        if aim and pos is not None and abs(pos[0] - aim.get("x", px)) > aim.get("tol", 25):
+            ax, tol = aim.get("x", px), aim.get("tol", 25)
+            log.info("走る前にバニーを正面へ: x=%.0f → %d±%d", pos[0], ax, tol)
+            p2 = recenter(pos, pos[0], want=ax, lo=ax - tol, hi=ax + tol)
+            if p2 is not None:
+                pos = p2
+            moves.append("a")  # a=向き合わせ
         # 止まっているときの画面の揺れ（溶岩や木の揺れ）を先に測り、それより十分大きく動いたら「歩けた」とみなす
         f2 = self.frame(); time.sleep(ac.get("pulse", 0.35) + ac.get("pause", 0.3))
         idle = self._motion(f2, self.frame(), ac)
@@ -633,11 +830,19 @@ class Bot:
                 self._show(f, text=f"APPROACH[{'run' if running else goal}] -> ({tx:.0f},{ty:.0f})")
 
                 # --- 走る: まっすぐバニーへ向かい、まだ遠いあいだはスティックを離さない ---
-                if ac.get("run") and goal == "bunny" and d > ac.get("run_min_dist", ac.get("near_dist", 90)):
+                # 近くで横にいるバニーへ走ると、曲がりきれずに周りを回り続けたり通り過ぎたりするので、
+                # ほぼ正面（run_max_angle 度以内）にいるときだけ走る。run_turn_dist より遠いときは run_far_angle 度まで。
+                # 後ろ（画面でプレイヤーより下）にいるときは走らない
+                ang = math.degrees(math.atan2(abs(vx), -vy)) if vy < 0 else 180.0
+                straight = ang <= ac.get("run_max_angle", 35) or (
+                    d > ac.get("run_turn_dist", 220) and ang <= ac.get("run_far_angle", 75))
+                if running and not straight:
+                    log.info("近くで横にずれたので走るのをやめる（(%.0f,%.0f) 角度 %.0f 度）", tx, ty, ang)
+                if ac.get("run") and goal == "bunny" and straight and d > ac.get("run_min_dist", ac.get("near_dist", 90)):
                     now = time.monotonic()
                     vd = math.hypot(vx, vy) or 1.0
                     if not running:
-                        self.hid.press_at(cx, cy)
+                        self._stick_press(vx, vy)
                         running, run_t0, run_still = True, now, (now, tx, ty)
                     self.hid.move_held(cx + vx / vd * r, cy + vy / vd * r)  # 向きだけ直す
                     if math.hypot(tx - run_still[1], ty - run_still[2]) >= ac.get("stuck_px", 4):
@@ -819,8 +1024,8 @@ class Bot:
     def log_stats(self):
         s = self.stats
         h = (time.time() - s["start"] - s["paused"]) / 3600  # 一時停止中の時間は除く
-        log.info("統計 今回 %.2fh: 周回%d ルーラ%d 発見%d 会話%d 戦闘%d 復帰%d",
-                 h, s["loops"], s["rula"], s["found"], s["talks"], s["battles"], s["recoveries"])
+        log.info("統計 今回 %.2fh: 周回%d ルーラ%d 発見%d（別の人で見送り%d）会話%d 戦闘%d 復帰%d",
+                 h, s["loops"], s["rula"], s["found"], s["other_npc"], s["talks"], s["battles"], s["recoveries"])
         # これまでの合計（logs/progress.json）
         b = self.progress_base
         tot = {k: b.get(k, 0) + s[k] for k in ("loops", "rula", "found", "talks", "battles")}

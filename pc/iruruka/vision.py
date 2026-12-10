@@ -71,6 +71,16 @@ def bunny_color_ratio(img):
     return float((((h <= 28) | (h >= 165)) & (s >= 90) & (v >= 90)).mean())
 
 
+def red_ratio(img):
+    """鮮やかな赤の画素の割合。風の塔の同じ場所に立つバニー（赤い服）と学者（黒っぽい服）を見分けるのに使う。
+    見つけた枠（テンプレートの大きさ）の内側で測ると、バニーは 0.12〜0.18、学者は 0.02〜0.06。"""
+    if img is None or img.size == 0:
+        return 0.0
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    return float((((h <= 8) | (h >= 165)) & (s >= 120) & (v >= 90)).mean())
+
+
 class Anchor:
     """「この画面にいる」と分かる固定UIの部分画像。決まった位置周辺だけを探すので速くて誤検出が少ない。"""
 

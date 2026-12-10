@@ -82,11 +82,11 @@
     "rula: [タブ, 行の y]。タブは this=この世界で移動 / other=異世界に移動。行は 326 から 54 ずつ下がる",
     { "name": "てんくうのカギの世界", "rula": ["other", 542], "skip_tab": true, "area": "tenkuu", "view": "tenkuu" },
     { "name": "死者の城", "rula": ["this", 704], "area": "tenkuu", "view": "shisha",
-      "actions": [ { "_note": "左を向く。カメラ操作は反転なので右へドラッグ。景色が shisha_left に合うまで少しずつ回す",
-                     "turn": { "view": "shisha_left", "dx": 60, "hold": 0.06, "max_steps": 20 } } ],
+      "actions": [ { "_note": "左を向く。カメラ操作は反転なので右へドラッグ。amount は景色が shisha_left に合うまでの横ずれ（px）。1 回の押しっぱなしで回す",
+                     "turn": { "view": "shisha_left", "dx": 60, "amount": 555 } } ],
       "view_after": "shisha_left", "search": "shisha", "after_battle": "next" },
     { "name": "風の塔", "rula": ["this", 650], "area": "tenkuu", "view": "kaze_front",
-      "actions": [ { "_note": "左斜め前の木の方を向く（右へドラッグ）", "turn": { "view": "kaze", "dx": 60, "hold": 0.05, "max_steps": 12 } } ],
+      "actions": [ { "_note": "左斜め前の木の方を向く（右へドラッグ）", "turn": { "view": "kaze", "dx": 60, "amount": 175 } } ],
       "view_after": "kaze", "search": "kaze" },
     { "name": "さいごのカギの世界", "rula": ["other", 650], "area": "saigo", "view": "saigo", "home": true }
   ],
@@ -105,11 +105,19 @@
       "templates": [ { "path": "templates/bunny/kaze_*.png", "threshold": 0.7 },
                      { "_説明": "木の幹の前に立つバニー。幹の部分は透明（マスク）にしてバニーだけで照合する。幹だけだと 0.64 程度", "path": "templates/bunny/kazetree_*.png", "threshold": 0.85 } ],
       "duration": 1.5, "confirm_frames": 2, "confirm_window": 4, "near_miss_margin": 0.15,
+      "_red_min": "夜はバニーの場所に学者（同じ形・黒っぽい服）が立つ。見つけた枠の内側の赤い服の割合がこれ未満なら話しかけない（バニー 0.12〜0.18、学者 0.02〜0.06）",
+      "red_min": 0.09,
       "approach": {
-        "_説明": "階段の左下の角に引っかかるので、まずバニーの左下（via）へ寄り道してから向かう",
-        "premove": [{"_name": "左", "dir": [-1, 0], "time": 0.6, "step": 0.2}],
-        "via": [-100, 50], "via_radius": 50, "via_pulses": 12, "via_until_dx": 40, "max_pulses": 50,
+        "_説明": "階段の手すりの角に引っかからないよう、左斜め前（前寄り）へ 0.8 秒歩いて角の横へ出て、バニーを画面のまん中に合わせてからまっすぐ走る",
+        "premove": [{"_name": "左斜め前", "dir": [-0.6, -1], "time": 0.8, "step": 0.2}],
+        "_aim": "走る前にカメラを回して、バニーを x±tol に合わせる（斜めに見えるまま走ると、カメラが回り込んでジグザグになる）",
+        "aim": {"x": 960, "tol": 40},
+        "_recenter_x": "歩いている間は、バニーがこれより右へ流れたら（見えなくなったら）カメラを回して戻す。細かい合わせは aim でまとめてやる",
+        "recenter_x": 1150,
+        "max_pulses": 50,
         "track_margin": 160, "pulse": 0.5, "pause": 0.2,
+        "_近く": "バニーまで near_dist px 以内は 0.15 秒ずつ歩く（0.5 秒だと通り過ぎる）。走るのは run_min_dist px より遠いとき",
+        "near_dist": 140, "run_min_dist": 90,
         "run": true
       }
     }
