@@ -40,13 +40,14 @@ flowchart LR
   tenkuu -->|ルーラ| shisha["死者の城<br/>左を向く"]
   shisha --> s1{"バニー<br/>いる？"}
   s1 -->|いない| kaze["風の塔<br/>左斜め前の木の下"]
-  s1 -->|いる| b1["近づいて話しかける<br/>はい → たたかう"]
-  b1 -->|ルーラ| kaze
   kaze --> s2{"バニー<br/>いる？"}
   s2 -->|いない| home
-  s2 -->|いる| b2["近づいて話しかける<br/>はい → たたかう"]
-  b2 -->|ルーラ 異世界| home
+  s1 -->|いる| battle["近づいて話しかける<br/>はい → たたかう"]
+  s2 -->|いる| battle
+  battle -->|ルーラ 異世界| home
 ```
+
+他国マスターと戦うと、その世界にいるほかの他国マスターも消えます。そのため死者の城で戦ったら、風の塔には寄らずにさいごのカギの世界へ戻ります。
 
 地点や向きの変え方は `pc/config.json` の `route` に書きます（[ルートの書き方](#ルートの書き方)）。
 戦闘は「たたかう」1 回で勝てる前提です。
@@ -223,8 +224,7 @@ cd C:\AutoHuntingBunnyGirl\pc; python run.py --show
 ```json
 { "name": "死者の城", "rula": ["this", 704],          // タブ（this=この世界で移動 / other=異世界に移動）と行の y
   "actions": [ { "turn": { "view": "shisha_left", "dx": 60, "amount": 555 } } ],
-  "view_after": "shisha_left", "search": "shisha",
-  "after_battle": "next" }                              // 戦ったあとも次の地点（風の塔）へ進む
+  "view_after": "shisha_left", "search": "shisha" }
 { "name": "さいごのカギの世界", "rula": ["other", 650], "home": true }   // 戦闘後に戻る地点
 ```
 
@@ -255,7 +255,7 @@ cd C:\AutoHuntingBunnyGirl\pc; python run.py --show
   調整値は `ui.camera_control` に書けます（`fast_offset`, `slow_offset`, `fast_min`, `fast_coast`, `slow_coast`, `latency`, `slow_rate`, `fast_rate`, `bad_stop`, `min_hold`, `max_rate`, `slow_max_rate`）。
   回すたびに、フレームごとの横ずれ（`H`=押している、`c`=離したあとの惰性、`*`=測れなかった）を `logs/bot.log` に DEBUG で残します。
 - `actions` には `tap`（`hold` で長押し）、`swipe`、`sleep`、`wait`（アンカー名を指定）も書けます。
-- 戦ったあとは `home` の地点へ戻ります。`"after_battle": "next"` を書いた地点だけは、戦ったあとも次の地点へ進みます。
+- 戦ったあとは、どの地点でも `home` の地点へ戻ります。
 
 ## 5. 動作の流れ
 
@@ -317,7 +317,8 @@ cd C:\AutoHuntingBunnyGirl\pc; python run.py --show
    話しかけアイコンが出たら、スティックの中央をタップします。
 5. 「はい」「戦う」と進め、結果画面や会話はタップで送ります。戦闘が始まるまでは、途中でフィールドが一瞬見えても待ちます。
 6. 戦闘をしたら `home`（さいごのカギの世界）へルーラして最初から。しなかったら次の地点へ進みます。
-   死者の城だけは（`after_battle: "next"`）、戦ったあとも風の塔へ進みます。
+   戦うとその世界のほかの他国マスターも消えるので、死者の城で戦ったときも風の塔には寄りません。
+   2026-12-09〜12-11 に死者の城で戦ったあと風の塔へ行った 159 回は、すべて誰もいませんでした。
 
 フィールドに戻れないときは、会話、戦闘、ルーラ一覧を閉じてみます。3 回やってもだめなら止まります。
 iPad の画面が消えている（自動ロックがかかった）ときは、何もタップせずにすぐ止まります。

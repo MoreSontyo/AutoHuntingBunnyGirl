@@ -8,7 +8,7 @@
 バニーガールを見つけたら:
     スティックで近づく → 話しかけアイコンが出たらスティック中央をタップ
     → 会話（はい）→ 戦う → 結果 → 会話を送る → フィールドに戻ったら home の地点（さいごのカギ）へ
-    （"after_battle": "next" の地点では、戦ったあとも次の地点へ進む。死者の城 → 風の塔）
+    （他国マスターと戦うと、その世界にいるほかの他国マスターも消える。だから死者の城で戦ったら風の塔には寄らない）
 
 画面は「アンカー（固定UIの部分画像）」で判定する:
     battle_command > yesno > message > rula_list > field の優先順。
@@ -1071,10 +1071,8 @@ class Bot:
                 if went_battle:
                     if max_battles and self.stats["battles"] >= max_battles:
                         raise StopRequested(f"戦闘回数 {max_battles} に到達")
-                    if self.route[self.pos].get("after_battle", "home") == "next":
-                        self.pos += 1  # この地点は戦ったあとも次の地点（死者の城 → 風の塔）へ進む
-                    else:
-                        self.pos = self.home_index  # 次は home（さいごのカギの世界）へ
+                    # 戦うとこの世界のほかの他国マスターも消えるので、次は home（さいごのカギの世界）へ
+                    self.pos = self.home_index
                 else:
                     self.pos += 1
                 self.pos %= len(self.route)

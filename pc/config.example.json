@@ -84,7 +84,7 @@
     { "name": "死者の城", "rula": ["this", 704], "area": "tenkuu", "view": "shisha",
       "actions": [ { "_note": "左を向く。カメラ操作は反転なので右へドラッグ。amount は景色が shisha_left に合うまでの横ずれ（px）。1 回の押しっぱなしで回す",
                      "turn": { "view": "shisha_left", "dx": 60, "amount": 555 } } ],
-      "view_after": "shisha_left", "search": "shisha", "after_battle": "next" },
+      "view_after": "shisha_left", "search": "shisha" },
     { "name": "風の塔", "rula": ["this", 650], "area": "tenkuu", "view": "kaze_front",
       "actions": [ { "_note": "左斜め前の木の方を向く（右へドラッグ）", "turn": { "view": "kaze", "dx": 60, "amount": 175 } } ],
       "view_after": "kaze", "search": "kaze" },
