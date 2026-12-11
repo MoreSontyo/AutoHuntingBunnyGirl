@@ -78,7 +78,7 @@ class Dashboard(logging.Handler):
              "",
              f"今回  {t['session_hours']:.2f} 時間   周回 {s['loops']}   ルーラ {s['rula']}",
              f"      バニー発見 {s['found']}（バニー以外の人で見送り {s['other_npc']}）  会話 {s['talks']}  戦闘 {s['battles']}"
-             f"  近づけなかった {s['approach_fail']}  復帰 {s['recoveries']}",
+             f"  近づけなかった {s['approach_fail']}（やり直し {s['retries']}）  復帰 {s['recoveries']}",
              f"累計  {t['hours']:.1f} 時間   周回 {t['loops']}   発見 {t['found']}   戦闘 {t['battles']}"]
         # 地点ごとに、そこにいた人（今回の回数。かっこ内は累計）
         seen = getattr(b, "seen", {})

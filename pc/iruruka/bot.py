@@ -25,8 +25,10 @@ import math
 import os
 import time
 import traceback
+from collections import deque
 
 import cv2
+import numpy as np
 
 try:
     import msvcrt  # Windows のコンソールでキー入力を拾う
@@ -107,7 +109,10 @@ class Bot:
         self.seq = None
         self.last_near_save = {}  # 探索地点ごと（続けて別の地点を探しても、それぞれ残す）
         self.stats = dict(loops=0, rula=0, found=0, other_npc=0, talks=0, battles=0, approach_fail=0, recoveries=0,
-                          start=time.time(), paused=0.0)
+                          retries=0, start=time.time(), paused=0.0)
+        # 近づけなかった地点へルーラし直してやり直した回数（地点を進めたら 0 に戻す）と、次も同じ地点へ行くかどうか
+        self.spot_retry = 0
+        self.retry_spot = False
         # 地点ごとに、探したときそこに誰がいたか: {"死者の城": {"バニー": 3, "学者": 5, "誰もいない": 10, ...}}
         self.seen = {}
         # 目標達成までの計測用に、これまでの実行の合計を logs/progress.json に残す（止めても続きから足す）
@@ -569,7 +574,8 @@ class Bot:
                 best_all, best_frame = best, f
             self._show(f, dets, det.region, f"SEARCH {key} {best:.2f}")
             if conf.push(bool(dets)):
-                self.stats["found"] += 1
+                if not self.spot_retry:  # やり直しで同じバニーをもう一度見つけた分は数えない
+                    self.stats["found"] += 1
                 self._seen(step["name"], "バニー")
                 p = self.save("detections", f, dets, det.region, f"{key}_{dets[0].score:.2f}")
                 log.info("バニーガール発見 @%s score=%.3f pos=(%.0f,%.0f) -> %s",
@@ -612,6 +618,8 @@ class Bot:
         return best
 
     def _seen(self, spot, who):
+        if self.spot_retry:
+            return  # やり直しで同じ地点を見直した分は、誰がいたかに数えない（1 つの世界で 1 回）
         c = self.seen.setdefault(spot, {})
         c[who] = c.get(who, 0) + 1
 
@@ -688,6 +696,27 @@ class Bot:
             if abs(x - px) < 40 and -60 < y - py < 70:
                 return False  # プレイヤー自身（赤いスカーフ）の上
             return bunny_color_ratio(around(f)) >= color_min
+
+        # 近づけなかったときに原因を画像で確かめられるよう、接近中の画面を縮小して直近の分だけ覚えておく
+        trail, trail_t = deque(maxlen=ac.get("trail_frames", 36)), [0.0]
+
+        def snap(img, label, pos=None, force=False):
+            now = time.monotonic()
+            if not force and now - trail_t[0] < ac.get("trail_every", 0.25):
+                return
+            trail_t[0] = now
+            x0, y0, w0, h0 = ac.get("trail_region", [620, 54, 680, 446])
+            t = img[y0:y0 + h0, x0:x0 + w0].copy()
+            cv2.circle(t, (px - x0, py - y0), 6, (255, 255, 0), 2)  # プレイヤーの位置
+            if pos is not None:  # 追っているもの（追跡の枠の大きさ）
+                bw, bh = max(tracker.w, 20), max(tracker.h, 30)
+                cv2.rectangle(t, (int(pos[0] - x0 - bw / 2), int(pos[1] - y0 - bh / 2)),
+                              (int(pos[0] - x0 + bw / 2), int(pos[1] - y0 + bh / 2)), (0, 0, 255), 3)
+            t = cv2.resize(t, None, fx=0.4, fy=0.4, interpolation=cv2.INTER_AREA)
+            label = f"{time.strftime('%H:%M:%S')} {label}"
+            cv2.putText(t, label, (4, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3)
+            cv2.putText(t, label, (4, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
+            trail.append(t)
         via = ac.get("via")
         via_left = ac.get("via_pulses", 8) if via else 0
         stuck, prev, moves, last_goal, detours = 0, None, [], "bunny", 0
@@ -705,11 +734,14 @@ class Bot:
             if dets:
                 d0 = max(dets, key=lambda d: d.score)
                 tracker.init(f, d0)
+                snap(f, f"pre tpl {d0.score:.2f}", (d0.x, d0.y))
                 return d0.x, d0.y, d0.score
             hit, _ = tracker.search(f, wide, ac.get("retrack_min", 0.55))
             if hit and looks_like_bunny(hit[0], hit[1]):
+                snap(f, f"pre trk {hit[2]:.2f}", hit[:2])
                 return hit
             tracker.revert()
+            snap(f, "pre none")
             return None
 
         def recenter(pos, last_x, want=None, lo=None, hi=None):
@@ -848,8 +880,10 @@ class Bot:
                     # 見えないまま歩くと、回ったカメラの上で見当違いの方向へ進んでしまうので、止まって待つ
                     lost += 1
                     log.info("バニーを見失った（%d 回目, best=%.2f）止まって探す", lost, best)
+                    snap(f, f"n{n} LOST {lost} best {best:.2f}", force=True)
                     if lost > ac.get("lost_pulses", 4):
                         self.save("errors", f, tag=f"lost_{key}")
+                        self._save_trail(trail, f"lost_{key}")
                         log.warning("接近をあきらめた（見失った）画面の動き=%s（静止 %.1f）", moves, idle)
                         return "lost"
                     prev, last_t = None, None
@@ -891,6 +925,7 @@ class Bot:
                     vx, vy, goal = vx * math.cos(a) + vy * math.sin(a), -vx * math.sin(a) + vy * math.cos(a), "detour"
                     stuck = 0
                 self._show(f, text=f"APPROACH[{'run' if running else goal}] -> ({tx:.0f},{ty:.0f})")
+                snap(f, f"n{n} {'run' if running else goal} d{d:.0f}", (tx, ty))
 
                 # --- 走る: まっすぐバニーへ向かい、まだ遠いあいだはスティックを離さない ---
                 # 近くで横にいるバニーへ走ると、曲がりきれずに周りを回り続けたり通り過ぎたりするので、
@@ -932,7 +967,24 @@ class Bot:
             stop_run()
         log.warning("接近できなかった（%d 歩）画面の動き=%s（静止 %.1f）", n, moves, idle)
         self.save("errors", self.frame(), tag=f"approach_timeout_{key}")
+        self._save_trail(trail, f"approach_timeout_{key}")
         return "timeout"
+
+    def _save_trail(self, trail, tag, cols=6):
+        """接近中に覚えておいた画面を 1 枚に並べて logs/errors に残す（JPEG）。左上から時間順。"""
+        if not trail:
+            return None
+        tiles = list(trail)
+        h, w = tiles[0].shape[:2]
+        rows = (len(tiles) + cols - 1) // cols
+        sheet = np.zeros((rows * h, cols * w, 3), np.uint8)
+        for i, t in enumerate(tiles):
+            r, c = divmod(i, cols)
+            sheet[r * h:r * h + t.shape[0], c * w:c * w + t.shape[1]] = t
+        path = os.path.join(self.log_dir, "errors", time.strftime("%Y%m%d_%H%M%S") + f"_{tag}_trail.jpg")
+        cv2.imwrite(path, sheet, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        log.info("接近中の画面を残した: %s", path)
+        return path
 
     # ---------------- 一時停止・現在地 ----------------
     def pause_loop(self):
@@ -986,7 +1038,8 @@ class Bot:
     # ---------------- メインループ ----------------
     def run_step(self, step):
         self._state(f"動作中（{step['name']} へ）")
-        f = self.rula(step)
+        # やり直しのときは、一覧が前と同じタブで開くとは限らないのでタブも押す（今いる地点も一覧に残っている）
+        f = self.rula(dict(step, skip_tab=False) if self.spot_retry else step)
         if self.shots:
             self.save("views", f, tag=f"arrive{self.pos}")
         self.check_view(step, f, "view")
@@ -1009,6 +1062,14 @@ class Bot:
         log.info("接近結果: %s", res)
         if res in ("lost", "timeout"):
             self.stats["approach_fail"] += 1
+            if self.spot_retry < step.get("retry", 0):
+                # 戦っていなければ、バニーはこの世界に残っている。同じ地点へルーラし直すと
+                # 着いたときの場所と向きに戻るので、探すところからやり直せる
+                self.spot_retry += 1
+                self.stats["retries"] += 1
+                self.retry_spot = True
+                log.info("%s へもう一度ルーラして、探すところからやり直す（%d 回目）", step["name"], self.spot_retry)
+                self._event(f"近づけなかったので {step['name']} をやり直し")
         if res in ("talk", "interrupted"):
             fought = self.resolve_to_field(text="TALK/BATTLE", expect_battle=True)
             log.info("会話・戦闘終了（戦闘あり=%s）", fought)
@@ -1033,6 +1094,7 @@ class Bot:
                     if need_locate:
                         self.pos = self.locate()
                         need_locate = False
+                        self.spot_retry, self.retry_spot = 0, False
                     steps += 1
                     step = self.route[self.pos]
                     gained_before = self.items.target_gained if self.items else 0
@@ -1064,6 +1126,10 @@ class Bot:
                     time.sleep(10)
                     need_locate = True
                     continue
+                if self.retry_spot:
+                    self.retry_spot = False
+                    continue  # 近づけなかった地点へもう一度（pos はそのまま）
+                self.spot_retry = 0
                 if self.items and self.items.target_gained != gained_before:
                     self.log_stats()  # 目標アイテムが増えたらペースを更新して表示
                     if self.items.goal_reached:
@@ -1111,9 +1177,9 @@ class Bot:
         s = self.stats
         tot = self.totals()
         h = tot.pop("session_hours")
-        log.info("統計 今回 %.2fh: 周回%d ルーラ%d 発見%d（バニー以外の人で見送り%d）会話%d 戦闘%d 近づけなかった%d 復帰%d",
+        log.info("統計 今回 %.2fh: 周回%d ルーラ%d 発見%d（バニー以外の人で見送り%d）会話%d 戦闘%d 近づけなかった%d（やり直し%d）復帰%d",
                  h, s["loops"], s["rula"], s["found"], s["other_npc"], s["talks"], s["battles"], s["approach_fail"],
-                 s["recoveries"])
+                 s["retries"], s["recoveries"])
         for spot, c in self.seen.items():
             log.info("統計 %s にいた人（今回）: %s", spot, "  ".join(f"{k}:{v}" for k, v in c.items()))
         if self.items and self.items.others:

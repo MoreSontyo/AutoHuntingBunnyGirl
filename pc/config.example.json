@@ -84,10 +84,11 @@
     { "name": "死者の城", "rula": ["this", 704], "area": "tenkuu", "view": "shisha",
       "actions": [ { "_note": "左を向く。カメラ操作は反転なので右へドラッグ。amount は景色が shisha_left に合うまでの横ずれ（px）。1 回の押しっぱなしで回す",
                      "turn": { "view": "shisha_left", "dx": 60, "amount": 555 } } ],
-      "view_after": "shisha_left", "search": "shisha" },
+      "view_after": "shisha_left", "search": "shisha",
+      "_retry": "近づけなかったら、この地点へもう一度ルーラしてやり直す回数（戦っていなければバニーは残っている）", "retry": 1 },
     { "name": "風の塔", "rula": ["this", 650], "area": "tenkuu", "view": "kaze_front",
       "actions": [ { "_note": "左斜め前の木の方を向く（右へドラッグ）", "turn": { "view": "kaze", "dx": 60, "amount": 175 } } ],
-      "view_after": "kaze", "search": "kaze" },
+      "view_after": "kaze", "search": "kaze", "retry": 1 },
     { "name": "さいごのカギの世界", "rula": ["other", 650], "area": "saigo", "view": "saigo", "home": true }
   ],
 
@@ -130,7 +131,8 @@
         "aim": {"x": 960, "tol": 40},
         "_recenter_x": "歩いている間は、バニーがこれより右へ流れたら（見えなくなったら）カメラを回して戻す。細かい合わせは aim でまとめてやる",
         "recenter_x": 1150,
-        "max_pulses": 50,
+        "_max_time": "近づくのをあきらめるまでの秒数。うまくいくときは 15 秒以内。見当違いのものを追い続けたら早めに切り上げて、ルーラでやり直す",
+        "max_time": 20,
         "track_margin": 160, "pulse": 0.5, "pause": 0.2,
         "_近く": "バニーまで near_dist px 以内は 0.15 秒ずつ歩く（0.5 秒だと通り過ぎる）。走るのは run_min_dist px より遠いとき",
         "near_dist": 140, "run_min_dist": 90,
