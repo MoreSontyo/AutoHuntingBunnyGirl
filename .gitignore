@@ -10,3 +10,4 @@ pc/config.json
 pc/templates/
 # 構成図の HTML は build.py で src から作り直せるので入れない
 docs/diagram/hardware.html
+docs/note/
